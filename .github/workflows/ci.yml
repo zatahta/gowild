@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Parse + PSScriptAnalyzer (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse check
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\gowild.ps1", [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host ("{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
+            throw "Parse errors found"
+          }
+          Write-Host "Parse OK"
+
+      - name: PSScriptAnalyzer
+        shell: powershell
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = @(Invoke-ScriptAnalyzer -Path .\gowild.ps1 -Settings .\.psscriptanalyzer.psd1)
+          if ($results.Count -gt 0) {
+            $results | ForEach-Object { Write-Host ("{0}:{1} [{2}] {3}" -f $_.Line, $_.Column, $_.RuleName, $_.Message) }
+            throw "PSScriptAnalyzer reported $($results.Count) finding(s)"
+          }
+          Write-Host "PSScriptAnalyzer clean"
+
+      - name: List sections
+        shell: powershell
+        run: .\gowild.ps1 -ListSections
+
+  smoke-windows-ps51:
+    name: Smoke audit (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run audit (no speed test)
+        shell: powershell
+        run: .\gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -OutputDir out
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gowild-reports-ps51
+          path: out/
+
+  smoke-pwsh7:
+    name: Smoke audit (PowerShell 7)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run audit (no speed test)
+        shell: pwsh
+        run: ./gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -Redact -OutputDir out
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gowild-reports-pwsh7
+          path: out/

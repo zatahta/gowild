@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to gowild are documented here.
+
+## [3.0.0] - 2026-12-14
+
+First public release as **gowild** (renamed from `SystemAuditAndDriveTest.ps1`, originally v2.0.0).
+
+### Added
+- `gowild.cmd` launcher shim and `install.ps1` so the tool runs by typing `gowild`.
+- New parameters: `-Sections`, `-OutputDir`, `-HtmlPath`, `-CsvPath`, `-IopsTest`, `-Deep`, `-Quick`, `-NoPrompt`, `-EventDays`, `-TopEvents`, `-TopSoftware`, `-UpdateAgeDays`, `-NoColor`, `-ListSections`, `-PassThru`; `-ExportJson` kept as an alias of `-JsonPath`.
+- **Extra** deep-detail section (`-Deep`): installed software, startup programs, services, third-party/unsigned drivers, scheduled tasks, listening ports, DNS/routes/SMB shares, printers, Hyper-V/WMI, WSL, security hardening, ATA SMART attributes, live performance snapshot, present-device summary.
+- HTML report (self-contained, escaped) and flat CSV export.
+- Windows Update history lookup through the Windows Update COM API, with update-age warning.
+- System detail in Stage 1: install type, timezone/locale, memory usage, page file, crash-dump mode, RDP state, long-path support, Defender ASR rule count and exclusions, Credential Guard.
+- BitLocker warning for any volume that is not fully protected or is suspended.
+- Storage latency warning (>10 s max), temperature warning at 60 °C and critical at 70 °C.
+- Optional bounded 4K random-read IOPS test in Stage 4 (`-IopsTest`).
+- Repository files: README, CHANGELOG, LICENSE (MIT), `.gitignore`, PSScriptAnalyzer settings, GitHub Actions CI workflow.
+
+### Fixed
+- `-Elevate` relaunch now passes arguments through an encoded command (arrays such as `-Sections` work), preserves the working directory, resolves output paths to absolute paths, and keeps the elevated window open with `-NoExit`.
+- Stage 4 failures (unwritable path, unknown drive, UNC/free-space issues) are caught and reported as skipped instead of aborting the scorecard and JSON summary.
+- GPU VRAM registry lookup now uses `CurrentControlSet` (with fallbacks) instead of hardcoded `ControlSet001`; `qwMemorySize` byte arrays shorter than 8 bytes are ignored safely.
+- Removed non-existent `ReadBytesTotal`/`WriteBytesTotal` counter lookups; labels clarify what the controller actually exposes.
+- `TemperatureMax` labelled as controller-rated maximum, not recorded peak.
+- Event-log queries no longer depend on the English "No events were found" message; HResult is used and clean logs report `0 events`.
+- Sleep-state (`powercfg /a`) and Wi-Fi standards (`netsh wlan show drivers`) parsing is locale-independent.
+- `MSFT_PhysicalDisk.DeviceId` compared as a string (no `[int]` cast failure on virtual/Storage Spaces disks).
+- Disk health severity mapping: `Warning` → WARNING, `Unhealthy` → CRITICAL, unknown → INFO (no false CRITICAL on USB bridges).
+- `Convert-EdidString` stops at the NUL terminator.
+- Form-factor map no longer labels SMBIOS `0` as "Soldered".
+- Battery chemistry decoded to a readable name.
+- Read benchmark computes MB/s from bytes actually read (direct-I/O helper now returns byte count).
+- `Get-Smart`-style ATA SMART parsing added for SATA drives.
+- Fixed PowerShell 7.7 regression compatibility: no bare `@($list)` on `List[object]`.
+- StrictMode: safe property access helpers everywhere; empty sections print `(none found)`; table formatter truncates long cells and aligns columns consistently; `Write-KV` key width increased to 38.
+- Output file names hide the hostname when `-Redact` is used.
+- Battery report temporary XML uses a random file name.
+
+### Changed
+- Script is Windows-only (explicit guard).
+- Invariant-culture formatting for deterministic logs and exports.
+- Tables truncate long cells to keep lines readable.
+
+## [2.0.0] - prior
+- Original `SystemAuditAndDriveTest.ps1` (four stages + scorecard) as described in the earlier conversation.

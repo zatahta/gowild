@@ -1,0 +1,234 @@
+# gowild
+
+**gowild** is a read-only Windows audit, hardware inventory, diagnostics and drive-benchmark tool that runs from a single PowerShell script.
+
+Type `gowild` (or `.\gowild.ps1`) on any Windows PC and get a complete, cleanly formatted report of the machine: hardware, firmware, health telemetry, security posture, updates, storage endurance, battery wear, event-log forensics and a drive speed test. No installations, no agents, no telemetry sent anywhere.
+
+```
+gowild                 # full audit, interactive drive test
+gowild -Deep -Redact   # plus software/services/drivers/SMART, identifiers masked
+gowild -OutputDir C:\Reports   # writes .log + .json + .html + .csv
+```
+
+---
+
+## Highlights
+
+- **Read-only by design.** No CPU/GPU/RAM stress tests. The only write is the temporary benchmark file, which is deleted in a `finally` block.
+- **Works on Windows PowerShell 5.1 and PowerShell 7+.** Pure ASCII, fixed-width tables (no truncated columns), UTF-8 logs without ANSI noise.
+- **Six sections:** Stage 1 (OS/security), Stage 2 (hardware), Stage 3 (admin diagnostics), Stage 4 (drive benchmark), Extra (deep detail), Summary (scorecard).
+- **Deep extras (`-Deep`):** installed software, startup programs, services, third-party/unsigned drivers, scheduled tasks, listening ports, DNS/routes/SMB shares, printers, Hyper-V/WSL, security hardening, ATA SMART attributes, live performance snapshot.
+- **Fixes for real-world pitfalls:**
+  - GPU VRAM read from `HardwareInformation.qwMemorySize` via `CurrentControlSet` (bypasses the 4 GB `AdapterRAM` cap)
+  - RAM type from `SMBIOSMemoryType` and speed from `ConfiguredClockSpeed`
+  - Unbuffered `FILE_FLAG_NO_BUFFERING` read pass + `FileOptions.WriteThrough` write pass (no page-cache illusion)
+  - Locale-independent parsing for `powercfg` sleep states and Wi-Fi standards
+  - Windows Update history via the WU COM API (not just `Get-HotFix`)
+  - Non-English Windows friendly event-log handling
+  - `-Elevate` relaunch via encoded command, keeping the elevated window open and preserving relative paths
+- **Safe sharing:** `-Redact` masks serial numbers, UUIDs, MAC addresses, IP addresses and product keys in console, log, JSON, HTML and CSV.
+
+---
+
+## Requirements
+
+| | |
+|---|---|
+| OS | Windows 10 / 11 / Server 2016+ (64-bit or 32-bit) |
+| PowerShell | Windows PowerShell 5.1 or PowerShell 7+ |
+| Privileges | Administrator (for full telemetry: SMART, BitLocker, TPM, event logs) |
+| Network | **Not required** — gowild never calls the internet |
+
+---
+
+## Quick start
+
+### Option A — install the `gowild` command (recommended)
+
+```powershell
+git clone https://github.com/<you>/gowild.git
+cd gowild
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Open a **new** terminal window and type:
+
+```
+gowild
+```
+
+`install.ps1` copies `gowild.ps1` + `gowild.cmd` to `%LOCALAPPDATA%\Programs\gowild` and adds that folder to your user `PATH`. No admin rights needed. To remove it later:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+```
+
+### Option B — run the script directly
+
+From an **elevated** PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\gowild.ps1
+```
+
+From an **elevated** Command Prompt:
+
+```
+powershell -ExecutionPolicy Bypass -File .\gowild.ps1 -Deep -Redact
+```
+
+If you forget to elevate, gowild tells you and exits; add `-Elevate` to trigger a UAC prompt automatically (the elevated window stays open when the audit ends).
+
+### Option C — run from anywhere (no clone)
+
+After pushing this repository to GitHub:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$s = irm 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1'
+& ([scriptblock]::Create($s)) -Deep -Redact -NoPrompt
+```
+
+Start from an elevated shell when running in memory: `-Elevate` needs a script file on disk.
+
+---
+
+## Parameters
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `-Sections` | string[] | `All` | Sections to run: `All, Stage1, Stage2, Stage3, Stage4, Extra, Summary` |
+| `-LogPath` | string | — | Plain-text log file (or folder for an auto-named file) |
+| `-JsonPath` (alias `-ExportJson`) | string | — | Structured JSON export |
+| `-HtmlPath` | string | — | Self-contained HTML report |
+| `-CsvPath` | string | — | Flat CSV of every collected value |
+| `-OutputDir` | string | — | Generates auto-named `.log`, `.json`, `.html`, `.csv` here |
+| `-TestDrive` | string | — | Benchmark drive letter, e.g. `D` (skips prompt) |
+| `-TestPath` | string | — | Benchmark folder (skips prompt) |
+| `-TestSizeMB` | int | `1024` | Benchmark file size in MB (16–65536) |
+| `-SkipSpeedTest` | switch | off | Skip Stage 4 |
+| `-IopsTest` | switch | off | Add a bounded 4K random-read pass (≤ 8 s, 10 000 ops) |
+| `-Deep` | switch | off | Include the Extra section |
+| `-Quick` | switch | off | Force-skip Extra even if `-Deep` was given |
+| `-NoPrompt` | switch | off | Never prompt; skip the benchmark unless `-TestDrive`/`-TestPath` is given |
+| `-EventDays` | int | `30` | Event-log lookback window |
+| `-TopEvents` | int | `5` | Events printed per category |
+| `-TopSoftware` | int | `40` | Installed programs listed in Extra |
+| `-UpdateAgeDays` | int | `60` | Warn when the newest update is older than this |
+| `-Redact` | switch | off | Mask serials, UUIDs, MACs, IPs, product keys |
+| `-Elevate` | switch | off | Relaunch via UAC when not elevated |
+| `-NoColor` | switch | off | Plain output (also honors `NO_COLOR`) |
+| `-ListSections` | switch | off | Print sections and exit |
+| `-PassThru` | switch | off | Emit the audit object to the pipeline |
+
+---
+
+## Sections
+
+| Section | What it reports |
+|---|---|
+| **Stage1** | Hostname, user, OS edition/build, kernel, uptime, install type, timezone/locale, manufacturer/model/serial/UUID, BIOS, boot mode, partition style, Secure Boot, power plan, battery state, sleep states, fast startup, memory usage, page file, crash-dump mode, domain/Entra/MDM/Autopilot, VBS/HVCI/Credential Guard, Defender status/ASR/exclusions, firewall profiles, latest Windows Update + age, pending reboot, RDP, long paths |
+| **Stage2** | CPU (cores, clocks, socket, cache), motherboard, RAM per module (type, form factor, configured/rated speed, serial), storage drives (bus, serial, firmware, health, partition style, volumes, NVMe PCIe link), GPUs (true VRAM, driver, resolution, PCIe link), network adapters (MAC, link speed, IPs), Wi-Fi standards, Bluetooth, EDID monitors, battery basics, audio, cameras/biometrics, USB/PCI summary, ACPI thermal zones |
+| **Stage3** | TRIM status, per-disk reliability counters (temperature, rated max, wear/life left, power-on hours, cycles, errors, max latencies), battery design/full capacity, wear, cycles, Device Manager problem codes, event-log forensics (Kernel-Power 41, BugCheck, WHEA, disk/NVMe/NTFS controller errors, GPU TDR 4101), crash dumps, Windows activation/channel/partial key/OA3x key, TPM, BitLocker per volume, local users and administrators |
+| **Stage4** | Sequential write (WriteThrough, non-compressible data), sequential read (unbuffered direct I/O with buffered fallback), optional 4K random-read IOPS, guaranteed cleanup of the temp file |
+| **Extra** (`-Deep`) | Installed software, startup entries, service summary and non-Microsoft automatic services, third-party and unsigned drivers, non-Microsoft scheduled tasks, listening ports, DNS servers, default gateways, SMB shares, inbound allow rules, printers, Hyper-V VMs, WSL distros, security hardening (SMBv1, LSA RunAsPPL, UAC, PowerShell logging, SmartScreen), ATA SMART attributes, live performance snapshot, present-device summary |
+| **Summary** | Overall verdict (`OK` / `WARNING` / `CRITICAL`), counts, and the full findings list |
+
+---
+
+## Outputs
+
+| Output | Controlled by | Notes |
+|---|---|---|
+| Console | always | Colored on interactive terminals, plain with `-NoColor` |
+| Text log | `-LogPath`, `-OutputDir` | UTF-8, no BOM, no ANSI codes |
+| JSON | `-JsonPath`, `-ExportJson`, `-OutputDir` | Full structured data for fleet comparison |
+| HTML | `-HtmlPath`, `-OutputDir` | Self-contained, no external assets, escaped |
+| CSV | `-CsvPath`, `-OutputDir` | Flat `Path,Value` rows |
+
+Example:
+
+```powershell
+.\gowild.ps1 -Deep -Redact -OutputDir .\out
+```
+
+produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
+
+---
+
+## Security & privacy
+
+- gowild does not make network requests and does not upload anything.
+- It reads the registry, WMI/CIM, event logs, storage reliability counters, TPM and BitLocker state — all **read-only**.
+- Use `-Redact` before sharing a report with a client or posting it online: serial numbers, UUIDs, MAC addresses, IP addresses and product keys are masked in every output.
+- The only file gowild creates besides your requested reports is the temporary benchmark file in the target folder, which is always removed in a `finally` block.
+- `gowild.ps1` is plain ASCII, and the repository ships with a parse/lint CI workflow.
+
+---
+
+## Publishing to GitHub
+
+```bash
+git init
+git add .
+git commit -m "gowild v3.0.0"
+git branch -M main
+# create an empty repo named "gowild" on github.com, then:
+git remote add origin https://github.com/<you>/gowild.git
+git push -u origin main
+```
+
+Optional release tag:
+
+```bash
+git tag v3.0.0
+git push origin v3.0.0
+```
+
+Raw URL for the run-from-anywhere one-liner:
+
+```
+https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1
+```
+
+Pinned-to-tag URL (recommended for client machines):
+
+```
+https://raw.githubusercontent.com/<you>/gowild/v3.0.0/gowild.ps1
+```
+
+If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.
+
+> Note: `raw.githubusercontent.com` is cached for a few minutes. Append a query string such as `?v=2` to bypass the CDN right after pushing an update.
+
+---
+
+## Local development checks
+
+```powershell
+# syntax
+$errors = $null
+[System.Management.Automation.Language.Parser]::ParseFile("$PWD\gowild.ps1", [ref]$null, [ref]$errors) | Out-Null
+if ($errors.Count) { $errors | Format-Table; throw "parse errors" }
+
+# lint (uses .psscriptanalyzer.psd1)
+Invoke-ScriptAnalyzer -Path .\gowild.ps1 -Settings .\.psscriptanalyzer.psd1
+```
+
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs the same checks on Windows, plus a real smoke audit on Windows PowerShell 5.1 and PowerShell 7.
+
+---
+
+## Known limitations
+
+- `Get-StorageReliabilityCounter` does not expose total host bytes read/written on Windows; gowild reports what the controller actually exposes and marks the rest `N/A` / `Not Exposed`.
+- `TemperatureMax` is the controller-rated maximum operating temperature, not a recorded peak — labelled as "rated max".
+- ATA SMART attribute parsing works on SATA/ATA drives only; NVMe drives report SMART through `Get-StorageReliabilityCounter` instead.
+- Battery and thermal values depend on firmware support; missing data is shown as `Not Exposed by Firmware`.
+- The drive benchmark writes a temporary file of `-TestSizeMB` (default 1 GB) to the target volume and deletes it afterwards.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

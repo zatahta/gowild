@@ -1,0 +1,14 @@
+# Reports produced by gowild
+out/
+reports/
+*.log
+gowild_*.json
+gowild_*.html
+gowild_*.csv
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
