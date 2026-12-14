@@ -1,11 +1,18 @@
 <#
 .SYNOPSIS
     gowild - read-only Windows audit, hardware inventory, diagnostics and drive benchmark.
+    Built to check new, used and refurbished Windows machines before you buy, sell or deploy them.
 
 .DESCRIPTION
     A standalone, read-only Windows health and hardware audit tool. No CPU, GPU or RAM
     stress testing is performed. Everything except the explicitly requested drive
     benchmark is passive inspection.
+
+    Designed for inspecting new, used and refurbished Windows PCs and laptops: verifies
+    battery wear, SSD/HDD health and endurance, event-log stability history, Windows
+    activation and OEM key, TPM/BitLocker/Secure Boot, MDM/Autopilot enrollment locks,
+    true GPU VRAM, drive speed, installed software and drivers, then prints a clear
+    verdict with warnings.
 
     Sections:
       Stage1  Device, OS, firmware, provisioning, update and security posture
@@ -162,7 +169,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.9'
+$script:GowildVersion = '3.1.0'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'

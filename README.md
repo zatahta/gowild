@@ -1,8 +1,23 @@
 # gowild
 
-**gowild** is a read-only Windows audit, hardware inventory, diagnostics and drive-benchmark tool that runs from a single PowerShell script.
+**gowild** is a read-only Windows audit, hardware inventory, diagnostics and drive-benchmark tool that runs from a single PowerShell script — **built to check new, used and refurbished Windows machines** before you buy, sell or deploy them.
 
 Type `gowild` (or `.\gowild.ps1`) on any Windows PC and get a complete, cleanly formatted report of the machine: hardware, firmware, health telemetry, security posture, updates, storage endurance, battery wear, event-log forensics and a drive speed test. No installations, no agents, no telemetry sent anywhere.
+
+## Built for new, used and refurbished machines
+
+Whether you are buying a second-hand laptop, reselling a refurbished desktop, or validating a batch of new stock, gowild gives you the evidence a quick "About this PC" screen never shows:
+
+- **Battery honesty** — design vs full-charge capacity, wear percentage and cycle count, so a "like new" laptop with a worn battery is obvious.
+- **Storage truth** — NVMe/SATA/SMART wear, power-on hours, temperature, latency, media errors and a real unbuffered read / write-through write speed test (no RAM-cache illusions).
+- **Stability history** — last 30 days of Kernel-Power 41 resets, BugCheck/BSOD events, WHEA hardware errors, disk/NVMe/NTFS controller errors and GPU driver resets, plus minidump/MEMORY.DMP presence.
+- **Licensing & locks** — Windows activation status, license channel, OEM firmware key (OA3x), TPM version, BitLocker status, and whether the device is Entra ID / MDM / Autopilot managed (a real risk when buying "unlocked" used machines).
+- **Security baseline** — Secure Boot, boot mode (UEFI/Legacy), VBS/HVCI/Credential Guard, Defender mode/exclusions, firewall profiles, pending reboot and update age.
+- **True hardware specs** — real GPU VRAM via `qwMemorySize`, RAM type/speed/slots from SMBIOS, CPU caches and clocks, NVMe PCIe link speed/width, EDID monitor model/serial/size, battery chemistry.
+- **Deep check (`-Deep`, part of `All`)** — installed software, startup entries, services, third-party/unsigned drivers, scheduled tasks, listening ports, SMB shares, printers, Hyper-V/WSL, security hardening, existing hardware details and live load.
+- **Shareable proof** — one command writes `.log`, `.json`, `.html` and `.csv`; add `-Redact` to mask serials, hostname, user names, keys and other identifiers before sending a report to a buyer, seller or client.
+
+> Not a stress test, and not a benchmark for bragging rights — a fast, repeatable, read-only "is this machine healthy and what is it really?" check.
 
 ```
 gowild                 # full audit, interactive drive test
@@ -185,7 +200,7 @@ produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
 ```bash
 git init
 git add .
-git commit -m "gowild v3.0.9"
+git commit -m "gowild v3.1.0"
 git branch -M main
 # create an empty repo named "gowild" on github.com, then:
 git remote add origin https://github.com/zatahta/gowild.git

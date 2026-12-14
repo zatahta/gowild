@@ -2,6 +2,12 @@
 
 All notable changes to gowild are documented here.
 
+## [3.1.0] - 2026-12-14
+
+### Changed
+- Repositioned gowild for checking **new, used and refurbished Windows machines** (script synopsis/description, README overview and a new "Built for new, used and refurbished machines" section, repository description/topics).
+- Published as a GitHub Release with the runnable `gowild.ps1` (plus `gowild.cmd` and `install.ps1`) attached as release assets.
+
 ## [3.0.9] - 2026-12-14
 
 ### Fixed (self-review pass)
