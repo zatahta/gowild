@@ -162,10 +162,9 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.8'
+$script:GowildVersion = '3.0.9'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
-$script:EventProviderNames = $null
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
 $script:Findings = New-Object 'System.Collections.Generic.List[object]'
 $script:FindingKeys = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -207,7 +206,6 @@ try {
     $script:LocaleCulture = [System.Globalization.CultureInfo]::CurrentCulture.Name
     $script:LocaleUiCulture = [System.Globalization.CultureInfo]::CurrentUICulture.Name
     $script:OriginalCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
-    [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
 }
 catch { }
 
@@ -261,7 +259,7 @@ function Write-KV {
     param(
         [string]$Key,
         [object]$Value,
-        [int]$KeyWidth = 38,
+        [int]$KeyWidth = 44,
         [ConsoleColor]$ValueColor = [ConsoleColor]::White
     )
     $valStr = if ($null -eq $Value) { 'N/A' } elseif ([string]::IsNullOrWhiteSpace([string]$Value)) { 'N/A' } else { [string]$Value }
@@ -492,6 +490,7 @@ function Protect-Value {
 # ==============================================================================
 $script:RedactTerms = New-Object 'System.Collections.Generic.List[object]'
 $script:RedactTermKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$script:RedactSorted = $null
 
 function Add-RedactTerm {
     param([string]$Value, [string]$Placeholder)
@@ -502,14 +501,17 @@ function Add-RedactTerm {
     if ($script:RedactTermKeys.Contains($v)) { return }
     [void]$script:RedactTermKeys.Add($v)
     $script:RedactTerms.Add([PSCustomObject]@{ Term = $v; Placeholder = $Placeholder })
+    $script:RedactSorted = $null
 }
 
 function Protect-Text {
     param([string]$Text)
     if (-not $Redact.IsPresent -or [string]::IsNullOrEmpty($Text)) { return $Text }
     $out = $Text
-    $ordered = @($script:RedactTerms | Sort-Object -Property @{ Expression = { $_.Term.Length } } -Descending)
-    foreach ($t in $ordered) {
+    if ($null -eq $script:RedactSorted) {
+        $script:RedactSorted = @($script:RedactTerms | Sort-Object -Property @{ Expression = { $_.Term.Length } } -Descending)
+    }
+    foreach ($t in $script:RedactSorted) {
         $escaped = [Regex]::Escape($t.Term)
         $out = [Regex]::Replace($out, ('(?i)(?<![A-Za-z0-9_])' + $escaped + '(?![A-Za-z0-9_])'), $t.Placeholder)
     }
@@ -876,6 +878,11 @@ $script:Data.Metadata = [ordered]@{
     DurationSeconds = $null
 }
 $script:StageTimer = [System.Diagnostics.Stopwatch]::StartNew()
+try {
+    # Switch only for the report itself so early returns (non-elevated in-memory, -ListSections) never alter the caller's culture.
+    [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
+}
+catch { }
 
 try {
 
@@ -1773,9 +1780,13 @@ if (Test-SectionEnabled 'Stage2') {
             $regPath = 'HKLM:\SYSTEM\{0}\Control\Class\{1}' -f $base, $gpuClassGuid
             try {
                 if (-not (Test-Path -LiteralPath $regPath)) { continue }
-                $resolvedName = (Get-Item -LiteralPath $regPath -ErrorAction Stop).Name
-                if (-not $resolvedName) { $resolvedName = $regPath }
-                if ($seenGpuRoots.Add([string]$resolvedName)) { $gpuRegRoots.Add($regPath) }
+                $resolvedName = $regPath
+                try {
+                    $resolvedObj = Get-Item -LiteralPath $regPath -ErrorAction Stop
+                    if ($resolvedObj -and $resolvedObj.Name) { $resolvedName = [string]$resolvedObj.Name }
+                }
+                catch { }
+                if ($seenGpuRoots.Add($resolvedName)) { $gpuRegRoots.Add($regPath) }
             }
             catch { }
         }
@@ -1912,7 +1923,8 @@ if (Test-SectionEnabled 'Stage2') {
             }
             foreach ($m in [regex]::Matches($wlanText, '802\.11[a-zA-Z]+')) {
                 $tok = $m.Value.ToLowerInvariant()
-                $label = if ($tokenMap.ContainsKey($tok)) { $tokenMap[$tok] } else { $tok }
+                if (-not $tokenMap.ContainsKey($tok)) { continue }
+                $label = $tokenMap[$tok]
                 if (-not ($found -contains $label)) { $found.Add($label) }
             }
             if ($found.Count -gt 0) {
@@ -3651,7 +3663,10 @@ if (Test-SectionEnabled 'Extra') {
         $present = @()
         try { $present = @(Get-PnpDevice -PresentOnly -ErrorAction Stop) } catch { $present = @() }
         if ($present.Count -gt 0) {
-            $clsGroups = @($present | Group-Object -Property Class | Sort-Object -Property Count -Descending | Select-Object -First 12)
+            $clsGroups = @($present | Group-Object -Property {
+                    $cName = [string](Get-Prop $_ 'Class' '')
+                    if ([string]::IsNullOrWhiteSpace($cName)) { 'Unknown' } else { $cName }
+                } | Sort-Object -Property Count -Descending | Select-Object -First 12)
             $clsParts = @($clsGroups | ForEach-Object { '{0}={1}' -f $_.Name, $_.Count })
             Write-KV 'Present Devices' ('{0} total: {1}' -f $present.Count, ($clsParts -join ', '))
             $extraData.PresentDeviceCount = $present.Count

@@ -2,6 +2,17 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.9] - 2026-12-14
+
+### Fixed (self-review pass)
+- In-memory early returns (non-elevated one-liner, `-ListSections`) no longer leave the caller's PowerShell thread culture switched to invariant; the invariant culture is now applied only after pre-flight checks pass, and restored in `finally`.
+- Wi-Fi capabilities no longer list non-standard trailing tokens such as `802.11w`; only known standards (a/b/g/n/ac/ax/be) are mapped and anything else in the `netsh` text is ignored.
+- `Write-KV` label width increased from 38 to 44 so long labels (`VBS / Memory Integrity / Credential Guard`, `Defender Signatures / ASR / Exclusions`) stay aligned.
+- GPU class-registry root scanning no longer drops a root if resolving its registry name fails; it falls back to the literal path for de-duplication.
+- Present-device summary labels devices without a PnP class as `Unknown` instead of producing an empty `=N` group.
+- Redaction term sorting is cached and invalidated only when a new term is registered, avoiding a sort per emitted string in `-Redact` runs.
+- Removed an unused provider-cache global left over from v3.0.7.
+
 ## [3.0.8] - 2026-12-14
 
 ### Fixed (second external review)

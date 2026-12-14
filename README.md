@@ -185,7 +185,7 @@ produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
 ```bash
 git init
 git add .
-git commit -m "gowild v3.0.8"
+git commit -m "gowild v3.0.9"
 git branch -M main
 # create an empty repo named "gowild" on github.com, then:
 git remote add origin https://github.com/zatahta/gowild.git
@@ -195,8 +195,8 @@ git push -u origin main
 Optional release tag:
 
 ```bash
-git tag v3.0.8
-git push origin v3.0.8
+git tag v3.0.9
+git push origin v3.0.9
 ```
 
 Raw URL for the run-from-anywhere one-liner:
@@ -208,7 +208,7 @@ https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1
 Pinned-to-tag URL (recommended for client machines):
 
 ```
-https://raw.githubusercontent.com/zatahta/gowild/v3.0.8/gowild.ps1
+https://raw.githubusercontent.com/zatahta/gowild/v3.0.9/gowild.ps1
 ```
 
 If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.
