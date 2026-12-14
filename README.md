@@ -81,7 +81,13 @@ If you forget to elevate, gowild tells you and exits; add `-Elevate` to trigger 
 
 ### Option C — zero install, run straight from the internet
 
-After pushing this repository to GitHub, open an **elevated** PowerShell window on any Windows PC and paste one line:
+Open an **elevated** PowerShell window on any Windows PC and paste the short version:
+
+```powershell
+iex(irm https://is.gd/gowildps)
+```
+
+`https://is.gd/gowildps` is a convenience redirect to `https://github.com/zatahta/gowild/raw/main/gowild.ps1`. The full direct URL works too:
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iex(irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1')
