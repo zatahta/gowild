@@ -155,7 +155,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.2'
+$script:GowildVersion = '3.0.3'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -1894,7 +1894,11 @@ function Write-EventSection {
             try { $hr = [int]$_.Exception.HResult } catch { $hr = 0 }
             $msg = [string]$_.Exception.Message
             $noEvents = ($hr -eq -2147023596) -or ($msg -match 'No events were found') -or ($msg -match 'No events found')
-            if (-not $noEvents) { $queryIssues.Add(('{0}: {1}' -f $prov, $msg)) }
+            if (-not $noEvents) {
+                $providerMissing = $false
+                try { $null = Get-WinEvent -ListProvider -Name $prov -ErrorAction Stop } catch { $providerMissing = $true }
+                if (-not $providerMissing) { $queryIssues.Add(('{0}: {1}' -f $prov, $msg)) }
+            }
         }
     }
 

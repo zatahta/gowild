@@ -2,6 +2,11 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.3] - 2026-12-14
+
+### Fixed
+- Event-log categories whose providers are not registered on the machine (for example `BugCheck` or `iaStorA` on a clean install) are skipped silently and reported as `0 events` instead of a provider query note.
+
 ## [3.0.2] - 2026-12-14
 
 ### Fixed (found by the first real Windows CI run)
