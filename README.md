@@ -199,6 +199,43 @@ https://raw.githubusercontent.com/<you>/gowild/v3.0.0/gowild.ps1
 
 If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.
 
+### Make `gowild.ps1` work on any Windows PC with internet
+
+After the repository is public, paste this **once** into an elevated PowerShell on any PC (replace `<you>` with your GitHub username):
+
+```powershell
+$base = 'https://raw.githubusercontent.com/<you>/gowild/main'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$base/install.ps1").Content)) -FromGitHub $base
+```
+
+That downloads the latest `gowild.ps1` into `%LOCALAPPDATA%\Programs\gowild`, adds it to your user PATH, and creates `gowild.cmd` plus `gowild.ps1.cmd` so both `gowild` and `gowild.ps1` work in any new CMD or PowerShell window:
+
+```
+gowild
+gowild.ps1 -Deep -Redact
+```
+
+Alternatively, with no installation at all, run straight from the web in an elevated PowerShell:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$s = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1').Content
+& ([scriptblock]::Create($s)) -Deep -NoPrompt
+```
+
+To let `gowild.ps1` itself pull the latest copy on every run, add this function to your PowerShell profile (`notepad $PROFILE`):
+
+```powershell
+function gowild.ps1 {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $url = 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1'
+    $src = (Invoke-WebRequest -UseBasicParsing $url).Content
+    & ([scriptblock]::Create($src)) @args
+}
+```
+
+Then `gowild.ps1 -Deep -Redact` fetches and runs the latest published script. (Functions take precedence over external files, and in-memory runs should start from an elevated shell because `-Elevate` needs a script on disk.)
+
 > Note: `raw.githubusercontent.com` is cached for a few minutes. Append a query string such as `?v=2` to bypass the CDN right after pushing an update.
 
 ---

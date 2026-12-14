@@ -13,16 +13,26 @@
 .PARAMETER Uninstall
     Removes the install folder and the PATH entry.
 
+.PARAMETER FromGitHub
+    Optional raw base URL, for example
+    https://raw.githubusercontent.com/<user>/gowild/main
+    When set, gowild.ps1 is downloaded from that URL instead of copied locally.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+
+.EXAMPLE
+    $base = 'https://raw.githubusercontent.com/<user>/gowild/main'
+    & ([scriptblock]::Create((irm "$base/install.ps1"))) -FromGitHub $base
 #>
 [CmdletBinding()]
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\gowild'),
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$FromGitHub = ''
 )
 
 Set-StrictMode -Version Latest
@@ -63,9 +73,10 @@ public static class GowildNativeMethods {
     catch { }
 }
 
-$srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$srcScript = Join-Path $srcDir 'gowild.ps1'
-$srcCmd = Join-Path $srcDir 'gowild.cmd'
+$srcDir = $null
+try { $srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path } catch { $srcDir = $null }
+$srcScript = if ($srcDir) { Join-Path $srcDir 'gowild.ps1' } else { $null }
+$srcCmd = if ($srcDir) { Join-Path $srcDir 'gowild.cmd' } else { $null }
 
 if ($Uninstall) {
     $current = Get-UserPath
@@ -79,15 +90,31 @@ if ($Uninstall) {
     exit 0
 }
 
-foreach ($required in @($srcScript, $srcCmd)) {
-    if (-not (Test-Path -LiteralPath $required)) { throw "Missing required file: $required" }
-}
-
 if (-not (Test-Path -LiteralPath $InstallDir)) {
     New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 }
-Copy-Item -LiteralPath $srcScript -Destination (Join-Path $InstallDir 'gowild.ps1') -Force
-Copy-Item -LiteralPath $srcCmd -Destination (Join-Path $InstallDir 'gowild.cmd') -Force
+
+if (-not [string]::IsNullOrWhiteSpace($FromGitHub)) {
+    $baseUrl = $FromGitHub.TrimEnd('/')
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+    $downloadPath = Join-Path $InstallDir 'gowild.ps1'
+    Write-Host "Downloading gowild.ps1 from $baseUrl ..."
+    Invoke-WebRequest -Uri ($baseUrl + '/gowild.ps1') -OutFile $downloadPath -UseBasicParsing
+    $shimText = "@echo off`r`nsetlocal`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0gowild.ps1`" %*`r`nexit /b %errorlevel%`r`n"
+    Set-Content -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Value $shimText -Encoding ASCII -NoNewline
+}
+else {
+    foreach ($required in @($srcScript, $srcCmd)) {
+        if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path -LiteralPath $required)) {
+            throw "Missing required file: $required (or run with -FromGitHub <raw-base-url>)"
+        }
+    }
+    Copy-Item -LiteralPath $srcScript -Destination (Join-Path $InstallDir 'gowild.ps1') -Force
+    Copy-Item -LiteralPath $srcCmd -Destination (Join-Path $InstallDir 'gowild.cmd') -Force
+}
+
+# Both "gowild" and "gowild.ps1" resolve to the shim on PATH.
+Copy-Item -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Destination (Join-Path $InstallDir 'gowild.ps1.cmd') -Force
 
 $current = Get-UserPath
 $entries = @($current -split ';' | Where-Object { $_ })
@@ -106,10 +133,11 @@ else {
 
 Write-Host ''
 Write-Host "gowild installed to $InstallDir"
-Write-Host 'Open a NEW Command Prompt or PowerShell window and type:'
+Write-Host 'Open a NEW Command Prompt or PowerShell window and type either:'
 Write-Host '  gowild'
+Write-Host '  gowild.ps1'
 Write-Host ''
 Write-Host 'Examples:'
 Write-Host '  gowild -Deep -Redact -OutputDir C:\Reports'
-Write-Host '  gowild -Sections Stage1,Stage2,Stage3 -NoPrompt'
+Write-Host '  gowild.ps1 -Sections Stage1,Stage2,Stage3 -NoPrompt'
 Write-Host '  gowild -Elevate -SkipSpeedTest'
