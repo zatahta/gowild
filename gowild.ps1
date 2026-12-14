@@ -155,7 +155,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.3'
+$script:GowildVersion = '3.0.4'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -468,21 +468,80 @@ function Add-DataError {
 function Invoke-Native {
     param(
         [string]$FilePath,
-        [string[]]$Arguments = @()
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 20
     )
-    $result = @{ Output = @(); ExitCode = -1; Ok = $false; Error = $null }
+    $result = @{ Output = @(); ExitCode = -1; Ok = $false; Error = $null; TimedOut = $false }
+    $proc = $null
     try {
-        $global:LASTEXITCODE = 0
-        $out = & $FilePath @Arguments 2>$null
-        $code = 0
-        try { $code = [int]$LASTEXITCODE } catch { $code = 0 }
-        $result.Output = @($out)
-        $result.ExitCode = $code
-        $result.Ok = ($code -eq 0)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $FilePath
+        $argParts = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($a in $Arguments) {
+            $argStr = [string]$a
+            if ($argStr -eq '' -or $argStr -match '[\s"]') {
+                $argParts.Add('"' + ($argStr -replace '"', '\"') + '"')
+            }
+            else {
+                $argParts.Add($argStr)
+            }
+        }
+        $psi.Arguments = ($argParts -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        if (-not $proc.Start()) {
+            $result.Error = 'Process failed to start'
+            return $result
+        }
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $timeoutMs = [Math]::Max(1000, $TimeoutSeconds * 1000)
+
+        if (-not $proc.WaitForExit($timeoutMs)) {
+            $result.TimedOut = $true
+            try { $proc.Kill() } catch { }
+            try { [void]$proc.WaitForExit(2000) } catch { }
+        }
+        else {
+            try { $proc.WaitForExit() } catch { }
+            $result.ExitCode = $proc.ExitCode
+        }
+
+        $outText = ''
+        $errText = ''
+        try { if ($outTask.Wait(3000)) { $outText = [string]$outTask.Result } } catch { }
+        try { if ($errTask.Wait(3000)) { $errText = [string]$errTask.Result } } catch { }
+
+        if ($outText) {
+            $lines = @($outText -split "\r?\n")
+            if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') {
+                if ($lines.Count -eq 1) { $lines = @() }
+                else { $lines = @($lines[0..($lines.Count - 2)]) }
+            }
+            $result.Output = @($lines)
+        }
+
+        if ($result.TimedOut) {
+            $result.Error = ('Timed out after {0} s' -f $TimeoutSeconds)
+            $result.Ok = $false
+        }
+        else {
+            $result.Ok = ($result.ExitCode -eq 0)
+            if (-not $result.Ok -and $errText) {
+                $firstErr = (($errText -split "\r?\n") | Where-Object { $_ -and $_.Trim() } | Select-Object -First 1)
+                if ($firstErr) { $result.Error = [string]$firstErr }
+            }
+        }
     }
     catch {
         $result.Error = $_.Exception.Message
         $result.Ok = $false
+        if ($proc) { try { if (-not $proc.HasExited) { $proc.Kill() } } catch { } }
     }
     return $result
 }
@@ -753,7 +812,7 @@ if (Test-SectionEnabled 'Stage1') {
         # Power plan and battery state
         $powerPlan = 'N/A'
         $powerPlanGuid = 'N/A'
-        $pcfg = Invoke-Native -FilePath 'powercfg' -Arguments @('/getactivescheme')
+        $pcfg = Invoke-Native -FilePath 'powercfg' -Arguments @('/getactivescheme') -TimeoutSeconds 8
         if ($pcfg.Ok -and $pcfg.Output.Count -gt 0) {
             $rawScheme = ($pcfg.Output -join ' ').Trim()
             if ($rawScheme -match '([0-9a-fA-F\-]{36})') { $powerPlanGuid = $Matches[1] }
@@ -786,7 +845,7 @@ if (Test-SectionEnabled 'Stage1') {
 
         # Sleep states: locale independent token scan
         $sleepStr = 'Not Exposed'
-        $pcSleep = Invoke-Native -FilePath 'powercfg' -Arguments @('/a')
+        $pcSleep = Invoke-Native -FilePath 'powercfg' -Arguments @('/a') -TimeoutSeconds 10
         if ($pcSleep.Ok -and $pcSleep.Output.Count -gt 0) {
             $text = ($pcSleep.Output -join "`n")
             $found = New-Object 'System.Collections.Generic.List[string]'
@@ -849,7 +908,7 @@ if (Test-SectionEnabled 'Stage1') {
         $entraJoined = 'Unknown'
         $tenantName = 'N/A'
         $mdmUrl = 'None'
-        $dsreg = Invoke-Native -FilePath 'dsregcmd' -Arguments @('/status')
+        $dsreg = Invoke-Native -FilePath 'dsregcmd' -Arguments @('/status') -TimeoutSeconds 15
         if ($dsreg.Ok) {
             foreach ($line in $dsreg.Output) {
                 if ($line -match '^\s*AzureAdJoined\s*:\s*(.+)$') { $entraJoined = $Matches[1].Trim() }
@@ -1658,7 +1717,7 @@ if (Test-SectionEnabled 'Stage2') {
 
         # Wi-Fi standards: token scan is locale independent
         $wifiStandards = 'No WLAN adapter / wlan service unavailable'
-        $wlan = Invoke-Native -FilePath 'netsh' -Arguments @('wlan', 'show', 'drivers')
+        $wlan = Invoke-Native -FilePath 'netsh' -Arguments @('wlan', 'show', 'drivers') -TimeoutSeconds 10
         if ($wlan.Ok) {
             $wlanText = ($wlan.Output -join "`n")
             $found = New-Object 'System.Collections.Generic.List[string]'
@@ -1946,7 +2005,7 @@ if (Test-SectionEnabled 'Stage3') {
         # --- Storage reliability ---
         Write-Head 'Storage Endurance, Temperature, Latency & TRIM'
         $trimStatus = 'N/A'
-        $fsutil = Invoke-Native -FilePath 'fsutil' -Arguments @('behavior', 'query', 'DisableDeleteNotify')
+        $fsutil = Invoke-Native -FilePath 'fsutil' -Arguments @('behavior', 'query', 'DisableDeleteNotify') -TimeoutSeconds 10
         if ($fsutil.Ok -and $fsutil.Output.Count -gt 0) {
             $trimStatus = (($fsutil.Output | ForEach-Object { ([string]$_).Trim() }) | Where-Object { $_ }) -join ' | '
         }
@@ -2106,7 +2165,7 @@ if (Test-SectionEnabled 'Stage3') {
             else {
                 $tempBat = Join-Path $env:TEMP ('gowild_batt_{0}.xml' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
                 try {
-                    Invoke-Native -FilePath 'powercfg' -Arguments @('/batteryreport', '/xml', '/output', $tempBat)
+                    Invoke-Native -FilePath 'powercfg' -Arguments @('/batteryreport', '/xml', '/output', $tempBat) -TimeoutSeconds 40
                     if (Test-Path -LiteralPath $tempBat) {
                         [xml]$batXml = Get-Content -LiteralPath $tempBat -Raw -ErrorAction Stop
                         $batNodes = @($batXml.SelectNodes("//*[local-name()='Batteries']/*[local-name()='Battery']"))
@@ -3098,11 +3157,17 @@ if (Test-SectionEnabled 'Extra') {
         $vmList = @()
         try { $vmList = @(Get-VM -ErrorAction Stop) } catch { $vmList = @() }
         Write-KV 'Hyper-V VMs' $(if ($vmList.Count -gt 0) { (@($vmList | ForEach-Object { '{0} [{1}]' -f (Get-Prop $_ 'Name' '?'), (Get-Prop $_ 'State' '?') }) -join '; ') } else { 'None / Hyper-V not installed' })
-        $wsl = Invoke-Native -FilePath 'wsl' -Arguments @('--list', '--verbose')
+        $wsl = Invoke-Native -FilePath 'wsl.exe' -Arguments @('--list', '--verbose') -TimeoutSeconds 8
         $wslStr = 'Not installed'
-        if ($wsl -and $wsl.Ok -and $wsl.Output.Count -gt 0) {
+        if ($wsl.TimedOut) {
+            $wslStr = 'Timed out after 8 s (wsl.exe did not respond)'
+        }
+        elseif ($wsl.Ok -or $wsl.Output.Count -gt 0) {
             $clean = @($wsl.Output | ForEach-Object { ([string]$_ -replace "`0", '').Trim() } | Where-Object { $_ })
-            if ($clean.Count -gt 0) { $wslStr = ($clean -join ' | ') }
+            if ($clean.Count -gt 0) { $wslStr = ($clean -join ' | ') } else { $wslStr = 'No WSL distributions installed' }
+        }
+        elseif ($wsl.Error -and ($wsl.Error -notmatch 'cannot find the file|not recognized|The system cannot find')) {
+            $wslStr = 'Not available ({0})' -f $wsl.Error
         }
         Write-KV 'WSL Distros' $wslStr
         $extraData.HyperV = @($vmList | ForEach-Object { [string](Get-Prop $_ 'Name' '') })

@@ -2,6 +2,12 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.4] - 2026-12-14
+
+### Fixed
+- Native command execution is now timeout-bounded and kills unresponsive processes. This fixes the long pause after the "Hyper-V VMs" line: `wsl.exe --list --verbose` is capped at 8 s and reported as `Timed out after 8 s (wsl.exe did not respond)` instead of hanging.
+- Timeouts added for every other external probe too: `powercfg` (8-10 s, battery report 40 s), `netsh` (10 s), `dsregcmd` (15 s), `fsutil` (10 s).
+
 ## [3.0.3] - 2026-12-14
 
 ### Fixed
