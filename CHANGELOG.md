@@ -2,6 +2,14 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.6] - 2026-12-14
+
+### Changed (polish from the second real-machine run)
+- BIOS virtualization now shows `In use (hidden by hypervisor)` instead of a misleading `VT=False` when Hyper-V/VBS is active (Windows hides the raw flag in that case).
+- GPU VRAM source label only says `(32-bit capped)` when the WMI AdapterRAM value actually hit the 4 GB cap; otherwise it reads `WMI AdapterRAM`.
+- Monitor EDID serials that are all zeros are treated as `Not Exposed` instead of printing `0`.
+- Audio device line uses `Name [Manufacturer]` formatting (no doubled parentheses).
+
 ## [3.0.5] - 2026-12-14
 
 ### Fixed (from a real Windows 11 laptop test run)

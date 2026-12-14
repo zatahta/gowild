@@ -155,7 +155,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.5'
+$script:GowildVersion = '3.0.6'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -993,6 +993,7 @@ if (Test-SectionEnabled 'Stage1') {
         if ($script:Ctx.CPUs.Count -gt 0) { $cpuFirst = $script:Ctx.CPUs[0] }
         $virtFw = Get-Prop $cpuFirst 'VirtualizationFirmwareEnabled' $null
         $biosVirt = if ($null -ne $virtFw) { [string]$virtFw } else { 'N/A' }
+        if ($hypervisorPresent -and ($biosVirt -eq 'False' -or $biosVirt -eq 'N/A')) { $biosVirt = 'In use (hidden by hypervisor)' }
         $hyperV = 'Not Installed'
         $vmms = Get-Service -Name 'vmms' -ErrorAction SilentlyContinue
         if ($vmms) { $hyperV = 'Installed ({0})' -f $vmms.Status }
@@ -1718,7 +1719,8 @@ if (Test-SectionEnabled 'Stage2') {
                 $adapterRam = Get-Prop $g 'AdapterRAM' $null
                 if ($adapterRam) {
                     try { $vramBytes = [uint64]$adapterRam } catch { $vramBytes = $null }
-                    $vramSource = 'WMI AdapterRAM (32-bit capped)'
+                    if ($null -ne $vramBytes -and $vramBytes -ge 4GB) { $vramSource = 'WMI AdapterRAM (32-bit capped)' }
+                    else { $vramSource = 'WMI AdapterRAM' }
                 }
             }
 
@@ -1856,10 +1858,12 @@ if (Test-SectionEnabled 'Stage2') {
             if ($yr -and [int]$yr -gt 0) {
                 $mfgDate = '{0}-W{1:D2}' -f $yr, [int]$wk
             }
+            $monSerial = Convert-EdidString (Get-Prop $m 'SerialNumberID' $null)
+            if ($monSerial -and $monSerial -match '^[0\s]+$') { $monSerial = $null }
             $monRows.Add([PSCustomObject]@{
                     Manufacturer = Format-Text (Convert-EdidString (Get-Prop $m 'ManufacturerName' $null))
                     Model        = Format-Text (Convert-EdidString (Get-Prop $m 'UserFriendlyName' $null)) 'Generic/Internal Panel'
-                    Serial       = Protect-Value -Value (Format-Text (Convert-EdidString (Get-Prop $m 'SerialNumberID' $null)) 'Not Exposed') -Kind 'Serial'
+                    Serial       = Protect-Value -Value (Format-Text $monSerial 'Not Exposed') -Kind 'Serial'
                     Manufactured = $mfgDate
                     Size         = $diagStr
                 })
@@ -1886,7 +1890,7 @@ if (Test-SectionEnabled 'Stage2') {
         $audioDevs = @()
         try {
             $audioDevs = @(Get-CimInstance -ClassName Win32_SoundDevice -ErrorAction Stop | ForEach-Object {
-                    '{0} ({1})' -f (Format-Text (Get-Prop $_ 'Name')), (Format-Text (Get-Prop $_ 'Manufacturer'))
+                    '{0} [{1}]' -f (Format-Text (Get-Prop $_ 'Name')), (Format-Text (Get-Prop $_ 'Manufacturer'))
                 })
         }
         catch { }
