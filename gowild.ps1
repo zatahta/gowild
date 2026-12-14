@@ -155,8 +155,10 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.1'
+$script:GowildVersion = '3.0.2'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
+$script:HadFatal = $false
+$script:EventProviderNames = $null
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
 $script:Findings = New-Object 'System.Collections.Generic.List[object]'
 $script:FindingKeys = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -1847,51 +1849,85 @@ function Get-XmlAttr {
     return $null
 }
 
+function Get-EventProviderSet {
+    if ($null -eq $script:EventProviderNames) {
+        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        try {
+            foreach ($p in @(Get-WinEvent -ListProvider -ErrorAction Stop)) {
+                $pn = [string](Get-Prop $p 'Name' '')
+                if ($pn) { [void]$set.Add($pn) }
+            }
+        }
+        catch { }
+        $script:EventProviderNames = $set
+    }
+    return ,$script:EventProviderNames
+}
+
 function Write-EventSection {
     param(
         [string]$Label,
-        [hashtable]$Filter,
+        [string]$LogName = 'System',
+        [string[]]$Providers = @(),
+        [int[]]$Ids = @(),
+        $Since = $null,
         [string]$Severity = 'WARNING'
     )
-    $events = @()
-    try {
-        $events = @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop)
-    }
-    catch {
-        $hr = 0
-        try { $hr = [int]$_.Exception.HResult } catch { $hr = 0 }
-        $msg = $_.Exception.Message
-        $noEvents = ($hr -eq -2147023596) -or ($msg -match 'No events were found') -or ($msg -match 'No events found')
-        if (-not $noEvents) {
-            Write-KV $Label ('query failed: {0}' -f $msg) -ValueColor 'Yellow'
-            Add-DataError -Section 'Event logs' -Message ('{0}: {1}' -f $Label, $msg)
-            return 0
+    $events = New-Object 'System.Collections.Generic.List[object]'
+    $registered = Get-EventProviderSet
+    $filterByProvider = ($registered.Count -gt 0)
+    $queryIssues = New-Object 'System.Collections.Generic.List[string]'
+    $queried = 0
+
+    foreach ($prov in $Providers) {
+        if ($filterByProvider -and -not $registered.Contains($prov)) { continue }
+        $queried++
+        $filter = @{ LogName = $LogName; ProviderName = $prov }
+        if ($null -ne $Since) { $filter['StartTime'] = $Since }
+        if ($Ids.Count -gt 0) { $filter['Id'] = $Ids }
+        try {
+            $found = @(Get-WinEvent -FilterHashtable $filter -ErrorAction Stop)
+            foreach ($e in $found) { $events.Add($e) }
+        }
+        catch {
+            $hr = 0
+            try { $hr = [int]$_.Exception.HResult } catch { $hr = 0 }
+            $msg = [string]$_.Exception.Message
+            $noEvents = ($hr -eq -2147023596) -or ($msg -match 'No events were found') -or ($msg -match 'No events found')
+            if (-not $noEvents) { $queryIssues.Add(('{0}: {1}' -f $prov, $msg)) }
         }
     }
 
     if ($events.Count -eq 0) {
-        Write-KV $Label '0 events' -ValueColor 'Green'
+        if ($queryIssues.Count -gt 0) {
+            Write-KV $Label ('0 events ({0} provider query issue(s))' -f $queryIssues.Count) -ValueColor 'Yellow'
+            Write-Note ('  first issue: {0}' -f $queryIssues[0])
+        }
+        else {
+            Write-KV $Label '0 events' -ValueColor 'Green'
+        }
         return 0
     }
 
-    $latest = Format-Date (Get-Prop $events[0] 'TimeCreated' $null) 'yyyy-MM-dd HH:mm'
-    Add-Finding -Severity $Severity -Category 'Event Logs' -Message ("{0}: {1} event(s) in the last {2} days (latest {3})." -f $Label, $events.Count, $EventDays, $latest)
-    Write-KV $Label ('{0} event(s) found' -f $events.Count) -ValueColor 'Red'
+    $sorted = @($events | Sort-Object -Property TimeCreated -Descending)
+    $latest = Format-Date (Get-Prop $sorted[0] 'TimeCreated' $null) 'yyyy-MM-dd HH:mm'
+    Add-Finding -Severity $Severity -Category 'Event Logs' -Message ("{0}: {1} event(s) in the last {2} days (latest {3})." -f $Label, $sorted.Count, $EventDays, $latest)
+    Write-KV $Label ('{0} event(s) found' -f $sorted.Count) -ValueColor 'Red'
     $shown = 0
-    foreach ($ev in $events) {
+    foreach ($ev in $sorted) {
         if ($shown -ge $TopEvents) { break }
         $shown++
         $ts = Format-Date (Get-Prop $ev 'TimeCreated' $null) 'yyyy-MM-dd HH:mm'
         $id = Get-Prop $ev 'Id' '?'
-        $prov = [string](Get-Prop $ev 'ProviderName' '?')
+        $provName = [string](Get-Prop $ev 'ProviderName' '?')
         $rawMsg = ''
         try { $rawMsg = [string]$ev.Message } catch { $rawMsg = '' }
         if ([string]::IsNullOrWhiteSpace($rawMsg)) { $rawMsg = '(no event message text)' }
         $snippet = ($rawMsg -replace '\r?\n', ' ').Trim()
         if ($snippet.Length -gt 110) { $snippet = $snippet.Substring(0, 107) + '...' }
-        Write-Line ('      [{0}] ID {1} ({2}): {3}' -f $ts, $id, $prov, $snippet) -Color DarkYellow
+        Write-Line ('      [{0}] ID {1} ({2}): {3}' -f $ts, $id, $provName, $snippet) -Color DarkYellow
     }
-    return $events.Count
+    return $sorted.Count
 }
 
 # ==============================================================================
@@ -2128,7 +2164,11 @@ if (Test-SectionEnabled 'Stage3') {
                 $code = 0
                 try { $code = [int](Get-Prop $pdv 'ConfigManagerErrorCode' 0) } catch { $code = 0 }
                 $desc = if ($errCodesMap.ContainsKey($code)) { $errCodesMap[$code] } else { 'Hardware/driver error' }
-                $devName = Format-Text (Get-Prop $pdv 'Name')
+                $devPnp = [string](Get-Prop $pdv 'PNPDeviceID' '')
+                $devRawName = Get-Prop $pdv 'Name' $null
+                $devName = 'Unknown device'
+                if ($devRawName -and -not [string]::IsNullOrWhiteSpace([string]$devRawName)) { $devName = Format-Text $devRawName }
+                elseif ($devPnp) { $devName = Format-Text $devPnp }
                 if ($code -ne 22) {
                     Add-Finding -Severity 'WARNING' -Category 'Device Manager' -Message ("Device '{0}' has error code {1} ({2})." -f $devName, $code, $desc)
                 }
@@ -2136,7 +2176,7 @@ if (Test-SectionEnabled 'Stage3') {
                         Device  = $devName
                         Code    = $code
                         Meaning = $desc
-                        PNPId   = [string](Get-Prop $pdv 'PNPDeviceID' '')
+                        PNPId   = $devPnp
                     })
             }
             Write-Table -Rows $probRows -Columns @('Device', 'Code', 'Meaning', 'PNPId') -MaxCell 44
@@ -2149,15 +2189,11 @@ if (Test-SectionEnabled 'Stage3') {
         Write-Head ('Stability, Hardware Event Logs (Last {0} Days) & Crash Dumps' -f $EventDays)
         $since = (Get-Date).AddDays(-1 * $EventDays)
 
-        $kp41 = Write-EventSection -Label 'Unexpected Shutdowns (Kernel-Power 41)' -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since } -Severity 'WARNING'
-        $bsod = Write-EventSection -Label 'Blue Screen / BugCheck Events' -Filter @{ LogName = 'System'; ProviderName = @('Microsoft-Windows-WER-SystemErrorReporting', 'BugCheck'); Id = 1001; StartTime = $since } -Severity 'CRITICAL'
-        $whea = Write-EventSection -Label 'WHEA Hardware Errors' -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -Severity 'CRITICAL'
-        $diskEv = Write-EventSection -Label 'Disk/NVMe/NTFS Controller Errors' -Filter @{
-            LogName = 'System'; StartTime = $since
-            ProviderName = @('disk', 'stornvme', 'storahci', 'iaStorA', 'iaStorAC', 'iaStorV', 'iaStorVD', 'Ntfs', 'Microsoft-Windows-Ntfs', 'volmgr')
-            Id = @(7, 11, 15, 51, 55, 129, 153)
-        } -Severity 'CRITICAL'
-        $tdrEv = Write-EventSection -Label 'GPU Driver Resets (Display TDR 4101)' -Filter @{ LogName = 'System'; ProviderName = 'Display'; Id = 4101; StartTime = $since } -Severity 'WARNING'
+        $kp41 = Write-EventSection -Label 'Unexpected Shutdowns (Kernel-Power 41)' -Providers @('Microsoft-Windows-Kernel-Power') -Ids @(41) -Since $since -Severity 'WARNING'
+        $bsod = Write-EventSection -Label 'Blue Screen / BugCheck Events' -Providers @('Microsoft-Windows-WER-SystemErrorReporting', 'BugCheck') -Ids @(1001) -Since $since -Severity 'CRITICAL'
+        $whea = Write-EventSection -Label 'WHEA Hardware Errors' -Providers @('Microsoft-Windows-WHEA-Logger') -Since $since -Severity 'CRITICAL'
+        $diskEv = Write-EventSection -Label 'Disk/NVMe/NTFS Controller Errors' -Providers @('disk', 'stornvme', 'storahci', 'iaStorA', 'iaStorAC', 'iaStorV', 'iaStorVD', 'Ntfs', 'Microsoft-Windows-Ntfs', 'volmgr') -Ids @(7, 11, 15, 51, 55, 129, 153) -Since $since -Severity 'CRITICAL'
+        $tdrEv = Write-EventSection -Label 'GPU Driver Resets (Display TDR 4101)' -Providers @('Display') -Ids @(4101) -Since $since -Severity 'WARNING'
 
         $minidumpDir = Join-Path $env:SystemRoot 'Minidump'
         $minidumps = @()
@@ -3295,6 +3331,7 @@ Write-Line ('gowild completed in {0:N2} seconds.' -f $script:StageTimer.Elapsed.
 
 }
 catch {
+    $script:HadFatal = $true
     Write-Host ('[FATAL] gowild stopped unexpectedly: {0}' -f $_.Exception.Message) -ForegroundColor Red
     try { $script:LogLines.Add(('[FATAL] {0}' -f $_.Exception.Message)) } catch { }
     try { $script:Errors.Add($_.Exception.Message) } catch { }
@@ -3385,4 +3422,9 @@ finally {
             CsvFile  = $csvFile
         }
     }
+}
+
+# Explicit exit status for file-based runs so stray native exit codes never leak out.
+if (-not $script:InMemory) {
+    if ($script:HadFatal) { exit 1 } else { exit 0 }
 }

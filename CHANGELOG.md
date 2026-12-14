@@ -2,6 +2,13 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.2] - 2026-12-14
+
+### Fixed (found by the first real Windows CI run)
+- Event-log forensics now queries each provider separately and skips providers that are not registered on the machine, instead of failing the whole category when one provider name (for example `BugCheck` or `iaStorA`) is absent.
+- Device Manager findings fall back to the PNP device ID (or "Unknown device") when a device has no `Name` instead of printing `N/A`.
+- File-based runs now finish with an explicit `exit 0` (or `exit 1` on a fatal error), so stray native command exit codes can no longer make the script appear to fail after a successful audit.
+
 ## [3.0.1] - 2026-12-14
 
 ### Fixed
