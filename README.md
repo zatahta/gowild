@@ -46,7 +46,7 @@ gowild -OutputDir C:\Reports   # writes .log + .json + .html + .csv
 ### Option A — install the `gowild` command (recommended)
 
 ```powershell
-git clone https://github.com/<you>/gowild.git
+git clone https://github.com/zatahta/gowild.git
 cd gowild
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -84,7 +84,7 @@ If you forget to elevate, gowild tells you and exits; add `-Elevate` to trigger 
 After pushing this repository to GitHub, open an **elevated** PowerShell window on any Windows PC and paste one line:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iex(irm 'https://github.com/<you>/gowild/raw/main/gowild.ps1')
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iex(irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1')
 ```
 
 That downloads the latest `gowild.ps1` into memory and runs the full audit (Stage1-4 + Extra + Summary). No files are installed, nothing is left on disk except the reports you ask for. It prompts for the drive-test target; press Enter for the default or `S` to skip.
@@ -93,7 +93,7 @@ To pass flags (for example `-Redact`, `-OutputDir`, `-NoPrompt`):
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-& ([scriptblock]::Create((irm 'https://github.com/<you>/gowild/raw/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
+& ([scriptblock]::Create((irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
 ```
 
 Start from an elevated shell: `-Elevate` needs a script file on disk. In-memory runs never close your PowerShell window on error.
@@ -181,7 +181,7 @@ git add .
 git commit -m "gowild v3.0.0"
 git branch -M main
 # create an empty repo named "gowild" on github.com, then:
-git remote add origin https://github.com/<you>/gowild.git
+git remote add origin https://github.com/zatahta/gowild.git
 git push -u origin main
 ```
 
@@ -195,23 +195,23 @@ git push origin v3.0.0
 Raw URL for the run-from-anywhere one-liner:
 
 ```
-https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1
+https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1
 ```
 
 Pinned-to-tag URL (recommended for client machines):
 
 ```
-https://raw.githubusercontent.com/<you>/gowild/v3.0.0/gowild.ps1
+https://raw.githubusercontent.com/zatahta/gowild/v3.0.0/gowild.ps1
 ```
 
 If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.
 
 ### Make `gowild.ps1` work on any Windows PC with internet
 
-After the repository is public, paste this **once** into an elevated PowerShell on any PC (replace `<you>` with your GitHub username):
+After the repository is public, paste this **once** into an elevated PowerShell on any PC (replace `zatahta` with your GitHub username):
 
 ```powershell
-$base = 'https://raw.githubusercontent.com/<you>/gowild/main'
+$base = 'https://raw.githubusercontent.com/zatahta/gowild/main'
 & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$base/install.ps1").Content)) -FromGitHub $base
 ```
 
@@ -226,7 +226,7 @@ Alternatively, with no installation at all, run straight from the web in an elev
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$s = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1').Content
+$s = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1').Content
 & ([scriptblock]::Create($s)) -Deep -NoPrompt
 ```
 
@@ -235,7 +235,7 @@ To let `gowild.ps1` itself pull the latest copy on every run, add this function 
 ```powershell
 function gowild.ps1 {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $url = 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1'
+    $url = 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1'
     $src = (Invoke-WebRequest -UseBasicParsing $url).Content
     & ([scriptblock]::Create($src)) @args
 }
