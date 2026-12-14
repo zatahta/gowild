@@ -2,6 +2,16 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.8] - 2026-12-14
+
+### Fixed (second external review)
+- 4K random IOPS (`-IopsTest`): the file handle and aligned buffer are now opened/allocated once per run and the 8 s / 10 000 op budget is enforced inside `ReadRandomNoBuffering`, removing per-batch `VirtualAlloc`/`CreateFile` overhead from the measured IOPS.
+- `-Redact`: a final pass now re-applies `Protect-Text` to every stored log line and finding in `finally`, so terms registered late (tenant, custom local accounts, printer/share names) are masked retroactively in the log and HTML `<pre>` block as well as in JSON/CSV.
+- Sequential read benchmark: a zero-byte read pass is now reported as `Failed (read pass returned 0 bytes)` with `ReadMBs`/`ReadSeconds` left null, instead of substituting the test size and printing a bogus multi-GB/s result.
+- `net localgroup administrators` fallback keeps account/group names containing spaces (for example `Domain Admins`) and only drops the trailing status line.
+- GPU class-registry root deduplication now compares resolved registry paths (`HKEY_LOCAL_MACHINE\...`) so `CurrentControlSet` and `ControlSet001` are not scanned twice.
+- Removed the dead `ToString` property probe for scheduled-task state.
+
 ## [3.0.7] - 2026-12-14
 
 ### Security / privacy fixes (from external code review)

@@ -162,7 +162,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.7'
+$script:GowildVersion = '3.0.8'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -1768,18 +1768,14 @@ if (Test-SectionEnabled 'Stage2') {
         $gpus = @($script:Ctx.GPUs)
         $gpuClassGuid = '{4d36e968-e325-11ce-bfc1-08002be10318}'
         $gpuRegRoots = New-Object 'System.Collections.Generic.List[string]'
+        $seenGpuRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($base in @('CurrentControlSet', 'ControlSet001', 'ControlSet002', 'ControlSet003')) {
             $regPath = 'HKLM:\SYSTEM\{0}\Control\Class\{1}' -f $base, $gpuClassGuid
             try {
-                if (Test-Path -LiteralPath $regPath) {
-                    $already = $false
-                    foreach ($existing in $gpuRegRoots) {
-                        $resolved = $null
-                        try { $resolved = (Get-Item -LiteralPath $existing -ErrorAction SilentlyContinue).Name } catch { }
-                        if ($resolved -and ($resolved -eq $regPath -or $existing -eq $regPath)) { $already = $true }
-                    }
-                    if (-not $already) { $gpuRegRoots.Add($regPath) }
-                }
+                if (-not (Test-Path -LiteralPath $regPath)) { continue }
+                $resolvedName = (Get-Item -LiteralPath $regPath -ErrorAction Stop).Name
+                if (-not $resolvedName) { $resolvedName = $regPath }
+                if ($seenGpuRoots.Add([string]$resolvedName)) { $gpuRegRoots.Add($regPath) }
             }
             catch { }
         }
@@ -2612,11 +2608,17 @@ if (Test-SectionEnabled 'Stage3') {
                 $ng = Invoke-Native -FilePath 'net.exe' -Arguments @('localgroup', 'administrators') -TimeoutSeconds 10
                 if ($ng.Ok -and $ng.Output.Count -gt 0) {
                     $afterDash = $false
+                    $nameLines = New-Object 'System.Collections.Generic.List[string]'
                     foreach ($ln in $ng.Output) {
                         $t = ([string]$ln).Trim()
                         if ($t -match '^-{3,}$') { $afterDash = $true; continue }
                         if (-not $afterDash) { continue }
-                        if ($t -eq '' -or $t -match '\s') { continue }
+                        if ($t -eq '') { continue }
+                        $nameLines.Add($t)
+                    }
+                    # net.exe always ends with a status line ("The command completed successfully." or localized)
+                    if ($nameLines.Count -gt 0) { $nameLines.RemoveAt($nameLines.Count - 1) }
+                    foreach ($t in $nameLines) {
                         if (-not ($adminMembers -contains $t)) { $adminMembers.Add($t) }
                     }
                 }
@@ -3027,7 +3029,7 @@ public static class GowildDirectIO {
         }
     }
 
-    public static long ReadRandomNoBuffering(string path, long fileLength, int blockSize, int operations, int seed) {
+    public static long ReadRandomNoBuffering(string path, long fileLength, int blockSize, int operations, int maxMilliseconds, int seed) {
         IntPtr alignedBuf = IntPtr.Zero;
         try {
             alignedBuf = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)blockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -3048,7 +3050,9 @@ public static class GowildDirectIO {
                 long totalRead = 0;
                 long newPos = 0;
                 uint bytesRead = 0;
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
                 for (int i = 0; i < operations; i++) {
+                    if (maxMilliseconds > 0 && sw.ElapsedMilliseconds >= maxMilliseconds) { break; }
                     state = (uint)((1664525u * state + 1013904223u) & 0xFFFFFFFFu);
                     long blockIndex = (long)state % blocks;
                     long offset = blockIndex * (long)blockSize;
@@ -3120,9 +3124,15 @@ public static class GowildDirectIO {
                         $readMode = 'Buffered fallback (page cache may apply)'
                     }
                     if ($swRead.IsRunning) { $swRead.Stop() }
-                    $readSec = [Math]::Max($swRead.Elapsed.TotalSeconds, 0.0001)
-                    if ($actualReadBytes -le 0) { $actualReadBytes = $totalBytes }
-                    $readMBs = ($actualReadBytes / 1MB) / $readSec
+                    $readSec = $null
+                    $readMBs = $null
+                    if ($actualReadBytes -gt 0) {
+                        $readSec = [Math]::Max($swRead.Elapsed.TotalSeconds, 0.0001)
+                        $readMBs = ($actualReadBytes / 1MB) / $readSec
+                    }
+                    else {
+                        $readMode = 'Failed (read pass returned 0 bytes)'
+                    }
 
                     # --- Optional 4K random read (unbuffered direct I/O, no page-cache inflation) ---
                     $iopsValue = $null
@@ -3131,18 +3141,11 @@ public static class GowildDirectIO {
                         $totalBlocks = [int64][Math]::Floor($totalBytes / 4096)
                         if ($totalBlocks -gt 0 -and $totalBlocks -lt 2147483647 -and (-not $isClm) -and ('GowildDirectIO' -as [type])) {
                             try {
-                                Write-Line '  Running 4K random read pass (bounded to 8 s / 10000 ops, unbuffered)...' -Color Cyan
+                                Write-Line '  Running 4K random read pass (bounded to 8 s / 10000 ops, unbuffered, single handle)...' -Color Cyan
                                 $swIops = [System.Diagnostics.Stopwatch]::StartNew()
-                                $seed = 12345
-                                while ($iopsOps -lt 10000 -and $swIops.Elapsed.TotalSeconds -lt 8) {
-                                    $batch = [Math]::Min(200, 10000 - $iopsOps)
-                                    $batchBytes = [int64][GowildDirectIO]::ReadRandomNoBuffering($tempFile, $totalBytes, 4096, $batch, $seed)
-                                    if ($batchBytes -le 0) { break }
-                                    $iopsOps += [int]($batchBytes / 4096)
-                                    $seed = $seed + 7919
-                                    if ($seed -gt 2000000000) { $seed = 12345 }
-                                }
+                                $iopsBytes = [int64][GowildDirectIO]::ReadRandomNoBuffering($tempFile, $totalBytes, 4096, 10000, 8000, 12345)
                                 $swIops.Stop()
+                                $iopsOps = [int]($iopsBytes / 4096)
                                 if ($swIops.Elapsed.TotalSeconds -gt 0 -and $iopsOps -gt 0) {
                                     $iopsValue = [Math]::Round($iopsOps / $swIops.Elapsed.TotalSeconds, 0)
                                 }
@@ -3156,7 +3159,13 @@ public static class GowildDirectIO {
 
                     Write-Line ''
                     Write-KV 'Write Speed (Sequential)' ('{0:N2} MB/s  ({1:N2} s, WriteThrough)' -f $writeMBs, $writeSec) -ValueColor 'Green'
-                    Write-KV 'Read Speed (Sequential)' ('{0:N2} MB/s  ({1:N2} s, {2})' -f $readMBs, $readSec, $readMode) -ValueColor 'Green'
+                    if ($null -ne $readMBs) {
+                        Write-KV 'Read Speed (Sequential)' ('{0:N2} MB/s  ({1:N2} s, {2})' -f $readMBs, $readSec, $readMode) -ValueColor 'Green'
+                    }
+                    else {
+                        Write-KV 'Read Speed (Sequential)' 'Failed (read pass returned 0 bytes)' -ValueColor 'Yellow'
+                        Add-Finding -Severity 'INFO' -Category 'Speed Test' -Message 'Sequential read pass returned 0 bytes; read speed was not reported.'
+                    }
                     if ($null -ne $iopsValue) {
                         Write-KV 'Random 4K Read (Unbuffered)' ('{0:N0} IOPS ({1} ops, direct I/O)' -f $iopsValue, $iopsOps) -ValueColor 'Green'
                     }
@@ -3169,8 +3178,8 @@ public static class GowildDirectIO {
                         TestSizeMB      = $TestSizeMB
                         WriteMBs        = [Math]::Round($writeMBs, 2)
                         WriteSeconds    = [Math]::Round($writeSec, 2)
-                        ReadMBs         = [Math]::Round($readMBs, 2)
-                        ReadSeconds     = [Math]::Round($readSec, 2)
+                        ReadMBs         = $(if ($null -ne $readMBs) { [Math]::Round($readMBs, 2) } else { $null })
+                        ReadSeconds     = $(if ($null -ne $readSec) { [Math]::Round($readSec, 2) } else { $null })
                         ReadMode        = $readMode
                         ReadBytes       = $actualReadBytes
                         RandomReadIOPS  = $iopsValue
@@ -3356,9 +3365,8 @@ if (Test-SectionEnabled 'Extra') {
         Write-KV 'Non-Microsoft Tasks' ([string]$tasks.Count)
         $taskRows = New-Object 'System.Collections.Generic.List[object]'
         foreach ($t in ($tasks | Sort-Object -Property TaskPath, TaskName | Select-Object -First 40)) {
-            $st = ''
-            try { $st = [string](Get-Prop (Get-Prop $t 'State' $null) 'ToString' '') } catch { $st = '' }
-            if ([string]::IsNullOrWhiteSpace($st)) { $st = [string](Get-Prop $t 'State' '?') }
+            $st = [string](Get-Prop $t 'State' '?')
+            if ([string]::IsNullOrWhiteSpace($st)) { $st = 'Unknown' }
             $taskRows.Add([PSCustomObject]@{
                     Task  = [string](Get-Prop $t 'TaskName' '?')
                     State = $st
@@ -3724,7 +3732,16 @@ finally {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $exportMessages = New-Object 'System.Collections.Generic.List[string]'
     if ($Redact.IsPresent) {
-        try { $script:Data = Protect-ObjectDeep -InputObject $script:Data } catch { }
+        try {
+            for ($li = 0; $li -lt $script:LogLines.Count; $li++) {
+                $script:LogLines[$li] = Protect-Text $script:LogLines[$li]
+            }
+            foreach ($fItem in $script:Findings) {
+                if ($fItem.Message) { $fItem.Message = Protect-Text ([string]$fItem.Message) }
+            }
+            $script:Data = Protect-ObjectDeep -InputObject $script:Data
+        }
+        catch { }
     }
 
     if ($logFile) {
