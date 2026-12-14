@@ -155,7 +155,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.4'
+$script:GowildVersion = '3.0.5'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -194,11 +194,43 @@ if ($SkipSpeedTest) { $script:Run['Stage4'] = $false }
 
 # Invariant formatting keeps logs and exports deterministic across locales.
 $script:OriginalCulture = $null
+$script:LocaleCulture = ''
+$script:LocaleUiCulture = ''
 try {
+    $script:LocaleCulture = [System.Globalization.CultureInfo]::CurrentCulture.Name
+    $script:LocaleUiCulture = [System.Globalization.CultureInfo]::CurrentUICulture.Name
     $script:OriginalCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
     [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
 }
 catch { }
+
+# Lightweight self-timing: every banner/head closes the previous timing mark.
+$script:Timings = [ordered]@{}
+$script:TimingLabel = $null
+$script:TimingSw = $null
+function Complete-TimingMark {
+    if ($script:TimingLabel -and $script:TimingSw) {
+        try {
+            $script:TimingSw.Stop()
+            $secs = [Math]::Round($script:TimingSw.Elapsed.TotalSeconds, 2)
+            if ($script:Timings.Contains($script:TimingLabel)) {
+                $script:Timings[$script:TimingLabel] = [Math]::Round(([double]$script:Timings[$script:TimingLabel] + $secs), 2)
+            }
+            else {
+                $script:Timings[$script:TimingLabel] = $secs
+            }
+        }
+        catch { }
+    }
+    $script:TimingLabel = $null
+    $script:TimingSw = $null
+}
+function Push-TimingMark {
+    param([string]$Label)
+    Complete-TimingMark
+    $script:TimingLabel = $Label
+    $script:TimingSw = [System.Diagnostics.Stopwatch]::StartNew()
+}
 
 # ==============================================================================
 # Output helpers
@@ -239,6 +271,7 @@ function Write-KV {
 
 function Write-Banner {
     param([string]$Title)
+    Push-TimingMark -Label ('Section: {0}' -f $Title)
     $line = '=' * 86
     Write-Line ''
     Write-Line $line -Color Cyan
@@ -248,6 +281,7 @@ function Write-Banner {
 
 function Write-Head {
     param([string]$Title)
+    Push-TimingMark -Label ('Step: {0}' -f $Title)
     $pad = [Math]::Max(4, 80 - $Title.Length)
     Write-Line ''
     Write-Line ('--- {0} {1}' -f $Title, ('-' * $pad)) -Color Yellow
@@ -843,21 +877,41 @@ if (Test-SectionEnabled 'Stage1') {
         }
         catch { }
 
-        # Sleep states: locale independent token scan
+        # Sleep states: parse only the "available" block of powercfg /a (structure-based, locale tolerant)
         $sleepStr = 'Not Exposed'
         $pcSleep = Invoke-Native -FilePath 'powercfg' -Arguments @('/a') -TimeoutSeconds 10
         if ($pcSleep.Ok -and $pcSleep.Output.Count -gt 0) {
-            $text = ($pcSleep.Output -join "`n")
+            $sleepLines = New-Object 'System.Collections.Generic.List[string]'
+            $sawState = $false
+            foreach ($line in $pcSleep.Output) {
+                $rawLine = [string]$line
+                $trimmedLine = $rawLine.Trim()
+                if (-not $sawState) {
+                    if ($trimmedLine -eq '') { continue }
+                    if ($rawLine -match '^\s{4}\S' -and $rawLine -notmatch '^\s{8}') {
+                        $sawState = $true
+                        $sleepLines.Add($trimmedLine)
+                    }
+                }
+                else {
+                    if ($trimmedLine -eq '') { break }
+                    if ($rawLine -match '^\s{8}') { continue }
+                    if ($rawLine -match '^\s{4}\S') { $sleepLines.Add($trimmedLine) }
+                }
+            }
             $found = New-Object 'System.Collections.Generic.List[string]'
-            if ($text -match 'S0 Low Power Idle') { $found.Add('S0 Modern Standby') }
-            if ($text -match '(?m)^\s*Standby \(S1\)') { $found.Add('S1') }
-            if ($text -match '(?m)^\s*Standby \(S2\)') { $found.Add('S2') }
-            if ($text -match '(?m)^\s*Standby \(S3\)') { $found.Add('S3') }
-            if ($text -match '(?m)^\s*Hibernate') { $found.Add('Hibernate (S4)') }
-            if ($text -match 'Hybrid Sleep') { $found.Add('Hybrid Sleep') }
-            if ($text -match 'Fast Startup') { $found.Add('Fast Startup') }
+            foreach ($sl in $sleepLines) {
+                $label = $null
+                if ($sl -match '\bS0\b') { $label = 'S0 Modern Standby' }
+                elseif ($sl -match '\bS1\b') { $label = 'S1' }
+                elseif ($sl -match '\bS2\b') { $label = 'S2' }
+                elseif ($sl -match '\bS3\b') { $label = 'S3' }
+                elseif ($sl -match '\bS4\b') { $label = 'Hibernate (S4)' }
+                elseif ($sl -match 'Hybrid') { $label = 'Hybrid Sleep' }
+                if ($label -and -not ($found -contains $label)) { $found.Add($label) }
+            }
             if ($found.Count -gt 0) { $sleepStr = ($found -join ', ') }
-            elseif ($text -match 'S0 Low Power Idle') { $sleepStr = 'S0 Modern Standby' }
+            elseif ($sleepLines.Count -gt 0) { $sleepStr = 'Reported available: {0}' -f ($sleepLines -join ', ') }
         }
 
         # Boot mode, partition style, secure boot
@@ -879,6 +933,7 @@ if (Test-SectionEnabled 'Stage1') {
         catch {
             if ($bootMode -eq 'Legacy BIOS') { $secureBoot = 'Not Supported (Legacy BIOS)' }
         }
+        if ($bootMode -eq 'Unknown' -and ($secureBoot -eq 'Enabled' -or $secureBoot -eq 'Disabled')) { $bootMode = 'UEFI' }
 
         $osPartStyle = 'N/A'
         try {
@@ -1026,10 +1081,15 @@ if (Test-SectionEnabled 'Stage1') {
             if ($total -gt 0) {
                 $history = @($searcher.QueryHistory(0, [Math]::Min($total, 30)))
                 $picked = $null
+                $firstKb = $null
                 foreach ($h in $history) {
                     $t = [string](Get-Prop $h 'Title' '')
-                    if ($t -match 'KB\d{6,8}') { $picked = $h; break }
+                    if ($t -match 'KB\d{6,8}') {
+                        if (-not $firstKb) { $firstKb = $h }
+                        if ($t -notmatch 'Security Intelligence Update|Defender Antivirus|Definition Update|Malicious Software Removal') { $picked = $h; break }
+                    }
                 }
+                if (-not $picked) { $picked = $firstKb }
                 if (-not $picked -and $history.Count -gt 0) { $picked = $history[0] }
                 if ($picked) {
                     $updateTitle = [string](Get-Prop $picked 'Title' 'N/A')
@@ -1092,7 +1152,14 @@ if (Test-SectionEnabled 'Stage1') {
         $tzName = 'N/A'
         try { $tzName = '{0} ({1})' -f (Get-TimeZone).DisplayName, [TimeZoneInfo]::Local.Id } catch { try { $tzName = [TimeZoneInfo]::Local.Id } catch { } }
         $culture = 'N/A'
-        try { $culture = '{0} / UI {1}' -f [System.Globalization.CultureInfo]::CurrentCulture.Name, [System.Globalization.CultureInfo]::CurrentUICulture.Name } catch { }
+        try {
+            $locC = $script:LocaleCulture
+            $locU = $script:LocaleUiCulture
+            if ([string]::IsNullOrWhiteSpace($locC)) { $locC = 'Invariant' }
+            if ([string]::IsNullOrWhiteSpace($locU)) { $locU = 'Invariant' }
+            $culture = '{0} / UI {1}' -f $locC, $locU
+        }
+        catch { }
 
         $pageFileStr = 'N/A'
         try {
@@ -1150,6 +1217,10 @@ if (Test-SectionEnabled 'Stage1') {
             $setupMap = @{ 0 = 'Clean install'; 1 = 'Upgrade'; 2 = 'Client'; 3 = 'Server'; 4 = 'Server Core' }
             if ($null -ne $setupType -and $setupMap.ContainsKey([int]$setupType)) { $installType = $setupMap[[int]$setupType] }
             elseif ($null -ne $setupType) { $installType = 'Type {0}' -f $setupType }
+            if ($installType -eq 'N/A') {
+                $instTypeVal = Get-Prop $ntVer 'InstallationType' $null
+                if ($instTypeVal) { $installType = Format-Text $instTypeVal }
+            }
         }
         catch { }
 
@@ -1896,15 +1967,34 @@ if (Test-SectionEnabled 'Stage2') {
 # ==============================================================================
 # STAGE 3 helpers
 # ==============================================================================
-function Get-XmlAttr {
+function Get-XmlValue {
     param($Node, [string]$Name)
     if ($null -eq $Node) { return $null }
-    $attrs = $null
-    try { $attrs = $Node.Attributes } catch { $attrs = $null }
-    if ($null -eq $attrs) { return $null }
-    foreach ($a in $attrs) {
-        if ($a.Name -eq $Name) { return [string]$a.Value }
+    try {
+        $attrs = $Node.Attributes
+        if ($attrs) {
+            foreach ($a in $attrs) {
+                if ($a.Name -eq $Name -or $a.LocalName -eq $Name) {
+                    $av = [string]$a.Value
+                    if (-not [string]::IsNullOrWhiteSpace($av)) { return $av }
+                }
+            }
+        }
     }
+    catch { }
+    try {
+        $child = $Node.SelectSingleNode("./*[local-name()='{0}']" -f $Name)
+        if ($child) {
+            $cv = [string]$child.InnerText
+            if (-not [string]::IsNullOrWhiteSpace($cv)) { return $cv }
+        }
+    }
+    catch { }
+    try {
+        $p = $Node.PSObject.Properties[$Name]
+        if ($p -and $null -ne $p.Value) { return [string]$p.Value }
+    }
+    catch { }
     return $null
 }
 
@@ -2165,19 +2255,22 @@ if (Test-SectionEnabled 'Stage3') {
             else {
                 $tempBat = Join-Path $env:TEMP ('gowild_batt_{0}.xml' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
                 try {
-                    Invoke-Native -FilePath 'powercfg' -Arguments @('/batteryreport', '/xml', '/output', $tempBat) -TimeoutSeconds 40
-                    if (Test-Path -LiteralPath $tempBat) {
+                    $batInv = Invoke-Native -FilePath 'powercfg' -Arguments @('/batteryreport', '/xml', '/output', $tempBat) -TimeoutSeconds 40
+                    if ($batInv.TimedOut) {
+                        Write-KV 'Battery Health' 'Battery report generation timed out after 40 s'
+                    }
+                    elseif (Test-Path -LiteralPath $tempBat) {
                         [xml]$batXml = Get-Content -LiteralPath $tempBat -Raw -ErrorAction Stop
                         $batNodes = @($batXml.SelectNodes("//*[local-name()='Batteries']/*[local-name()='Battery']"))
                         if ($batNodes.Count -eq 0) { Write-KV 'Battery Health' 'No battery entries in report' }
                         foreach ($xb in $batNodes) {
                             $design = 0.0
                             $full = 0.0
-                            $dStr = Get-XmlAttr $xb 'DesignCapacity'
-                            $fStr = Get-XmlAttr $xb 'FullChargeCapacity'
+                            $dStr = Get-XmlValue $xb 'DesignCapacity'
+                            $fStr = Get-XmlValue $xb 'FullChargeCapacity'
                             if ($dStr) { try { $design = [double]$dStr } catch { $design = 0.0 } }
                             if ($fStr) { try { $full = [double]$fStr } catch { $full = 0.0 } }
-                            $cycRaw = Get-XmlAttr $xb 'CycleCount'
+                            $cycRaw = Get-XmlValue $xb 'CycleCount'
                             $cycles = if ($cycRaw -and $cycRaw -ne '0') { $cycRaw } else { 'Not Exposed' }
                             $wearPct = $null
                             if ($design -gt 0 -and $full -gt 0) {
@@ -2186,12 +2279,25 @@ if (Test-SectionEnabled 'Stage3') {
                             if ($null -ne $wearPct -and $wearPct -gt 30) {
                                 Add-Finding -Severity 'WARNING' -Category 'Battery' -Message ("Battery wear is {0}%." -f $wearPct)
                             }
-                            $battId = Get-XmlAttr $xb 'Id'
-                            $battSn = Protect-Value -Value (Format-Text (Get-XmlAttr $xb 'SerialNumber') 'Not Exposed') -Kind 'Serial'
+                            $battId = Get-XmlValue $xb 'Id'
+                            $battMfg = Get-XmlValue $xb 'Manufacturer'
+                            $battChem = Get-XmlValue $xb 'Chemistry'
+                            $battSn = Protect-Value -Value (Format-Text (Get-XmlValue $xb 'SerialNumber') 'Not Exposed') -Kind 'Serial'
                             Write-KV 'Battery Name / Serial' ('{0} (SN: {1})' -f (Format-Text $battId), $battSn)
+                            if ($battMfg -or $battChem) {
+                                Write-KV 'Battery Manufacturer / Chemistry' ('{0} | {1}' -f (Format-Text $battMfg), (Format-Text $battChem))
+                            }
                             Write-KV 'Design / Full Capacity' ('{0:N0} mWh / {1:N0} mWh' -f $design, $full)
-                            Write-KV 'Battery Wear / Cycles' ('{0}% wear | Cycles: {1}' -f $(if ($null -ne $wearPct) { $wearPct } else { 'N/A' }), $cycles)
-                            $batteryHealthList.Add([ordered]@{ DesignMWh = $design; FullMWh = $full; WearPct = $wearPct; CycleCount = $cycles })
+                            if ($null -ne $wearPct) {
+                                Write-KV 'Battery Wear / Cycles' ('{0}% wear ({1:N1}% health) | Cycles: {2}' -f $wearPct, (100 - $wearPct), $cycles)
+                            }
+                            else {
+                                Write-KV 'Battery Wear / Cycles' ('N/A | Cycles: {0}' -f $cycles)
+                            }
+                            if ($design -le 0 -and $full -le 0) {
+                                Write-KV 'Battery Note' 'Design/full capacity not exposed by this battery firmware'
+                            }
+                            $batteryHealthList.Add([ordered]@{ DesignMWh = $design; FullMWh = $full; WearPct = $wearPct; CycleCount = $cycles; Manufacturer = $battMfg; Chemistry = $battChem })
                         }
                     }
                     else {
@@ -3359,6 +3465,7 @@ if (Test-SectionEnabled 'Extra') {
 # ==============================================================================
 if (Test-SectionEnabled 'Summary') {
     Write-Banner 'FINAL HEALTH & RISK SUMMARY SCORECARD'
+    Complete-TimingMark
 
     $critList = @($script:Findings | Where-Object { $_.Severity -eq 'CRITICAL' })
     $warnList = @($script:Findings | Where-Object { $_.Severity -eq 'WARNING' })
@@ -3370,6 +3477,8 @@ if (Test-SectionEnabled 'Summary') {
 
     Write-KV 'Overall Verdict' $verdict -ValueColor $(if ($verdict -eq 'CRITICAL') { 'Red' } elseif ($verdict -eq 'WARNING') { 'Yellow' } else { 'Green' })
     Write-KV 'Findings Totals' ('CRITICAL: {0}  |  WARNING: {1}  |  INFO: {2}' -f $critList.Count, $warnList.Count, $infoList.Count)
+    $timingParts = @($script:Timings.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 6 | ForEach-Object { '{0} ({1}s)' -f $_.Key, $_.Value })
+    if ($timingParts.Count -gt 0) { Write-KV 'Slowest Steps' ($timingParts -join ' | ') }
 
     if ($script:Findings.Count -eq 0) {
         Write-Line '  [OK] No critical issues, hardware errors or risk flags detected.' -Color Green
@@ -3390,9 +3499,11 @@ if (Test-SectionEnabled 'Summary') {
         WarningCount  = $warnList.Count
         InfoCount     = $infoList.Count
         Findings      = [object[]]$script:Findings
+        Timings       = $script:Timings
     }
 }
 
+Complete-TimingMark
 $script:StageTimer.Stop()
 $script:Data.Metadata.DurationSeconds = [Math]::Round($script:StageTimer.Elapsed.TotalSeconds, 2)
 Write-Line ''

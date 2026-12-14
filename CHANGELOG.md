@@ -2,6 +2,20 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.5] - 2026-12-14
+
+### Fixed (from a real Windows 11 laptop test run)
+- Battery health fallback: `powercfg /batteryreport /xml` parsing now reads child elements as well as attributes, so DesignCapacity, FullChargeCapacity, CycleCount, Id and SerialNumber are populated instead of 0/N/A. The stray `Invoke-Native` result table printed under "Battery Health" is gone, and the battery report timeout is reported clearly.
+- Sleep states: only the "available" block of `powercfg /a` is parsed, so S0 Modern Standby and S1/S2/S3 are no longer listed at the same time.
+- Locale display no longer empty: the original culture/UI culture is captured before the script switches itself to invariant formatting.
+- Boot mode is inferred as UEFI when `PEFirmwareType` is missing but Secure Boot reports Enabled/Disabled.
+- "Latest Installed Update" now prefers feature/cumulative/security updates over Defender definition updates (KB2267602).
+- Install Type falls back to the registry `InstallationType` (for example `Client`) when `SetupType` is absent.
+- Battery wear formatting no longer prints `N/A% wear`.
+
+### Added
+- Built-in self-timing: every banner and section head is timed, and the scorecard shows the six slowest steps (also exported in JSON under `Summary.Timings`), making slow hardware probes easy to identify without external tools.
+
 ## [3.0.4] - 2026-12-14
 
 ### Fixed
