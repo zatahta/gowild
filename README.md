@@ -79,17 +79,24 @@ powershell -ExecutionPolicy Bypass -File .\gowild.ps1 -Deep -Redact
 
 If you forget to elevate, gowild tells you and exits; add `-Elevate` to trigger a UAC prompt automatically (the elevated window stays open when the audit ends).
 
-### Option C — run from anywhere (no clone)
+### Option C — zero install, run straight from the internet
 
-After pushing this repository to GitHub:
+After pushing this repository to GitHub, open an **elevated** PowerShell window on any Windows PC and paste one line:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$s = irm 'https://raw.githubusercontent.com/<you>/gowild/main/gowild.ps1'
-& ([scriptblock]::Create($s)) -Deep -Redact -NoPrompt
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iex(irm 'https://github.com/<you>/gowild/raw/main/gowild.ps1')
 ```
 
-Start from an elevated shell when running in memory: `-Elevate` needs a script file on disk.
+That downloads the latest `gowild.ps1` into memory and runs the full audit (Stage1-4 + Extra + Summary). No files are installed, nothing is left on disk except the reports you ask for. It prompts for the drive-test target; press Enter for the default or `S` to skip.
+
+To pass flags (for example `-Redact`, `-OutputDir`, `-NoPrompt`):
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+& ([scriptblock]::Create((irm 'https://github.com/<you>/gowild/raw/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
+```
+
+Start from an elevated shell: `-Elevate` needs a script file on disk. In-memory runs never close your PowerShell window on error.
 
 ---
 
@@ -97,7 +104,7 @@ Start from an elevated shell when running in memory: `-Elevate` needs a script f
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `-Sections` | string[] | `All` | Sections to run: `All, Stage1, Stage2, Stage3, Stage4, Extra, Summary` |
+| `-Sections` | string[] | `All` | Sections to run: `All, Stage1, Stage2, Stage3, Stage4, Extra, Summary` (`All` includes Extra) |
 | `-LogPath` | string | — | Plain-text log file (or folder for an auto-named file) |
 | `-JsonPath` (alias `-ExportJson`) | string | — | Structured JSON export |
 | `-HtmlPath` | string | — | Self-contained HTML report |
@@ -108,8 +115,8 @@ Start from an elevated shell when running in memory: `-Elevate` needs a script f
 | `-TestSizeMB` | int | `1024` | Benchmark file size in MB (16–65536) |
 | `-SkipSpeedTest` | switch | off | Skip Stage 4 |
 | `-IopsTest` | switch | off | Add a bounded 4K random-read pass (≤ 8 s, 10 000 ops) |
-| `-Deep` | switch | off | Include the Extra section |
-| `-Quick` | switch | off | Force-skip Extra even if `-Deep` was given |
+| `-Deep` | switch | off | Explicitly request the Extra section (already included in `All`) |
+| `-Quick` | switch | off | Skip the Extra section for a shorter run |
 | `-NoPrompt` | switch | off | Never prompt; skip the benchmark unless `-TestDrive`/`-TestPath` is given |
 | `-EventDays` | int | `30` | Event-log lookback window |
 | `-TopEvents` | int | `5` | Events printed per category |
@@ -131,7 +138,7 @@ Start from an elevated shell when running in memory: `-Elevate` needs a script f
 | **Stage2** | CPU (cores, clocks, socket, cache), motherboard, RAM per module (type, form factor, configured/rated speed, serial), storage drives (bus, serial, firmware, health, partition style, volumes, NVMe PCIe link), GPUs (true VRAM, driver, resolution, PCIe link), network adapters (MAC, link speed, IPs), Wi-Fi standards, Bluetooth, EDID monitors, battery basics, audio, cameras/biometrics, USB/PCI summary, ACPI thermal zones |
 | **Stage3** | TRIM status, per-disk reliability counters (temperature, rated max, wear/life left, power-on hours, cycles, errors, max latencies), battery design/full capacity, wear, cycles, Device Manager problem codes, event-log forensics (Kernel-Power 41, BugCheck, WHEA, disk/NVMe/NTFS controller errors, GPU TDR 4101), crash dumps, Windows activation/channel/partial key/OA3x key, TPM, BitLocker per volume, local users and administrators |
 | **Stage4** | Sequential write (WriteThrough, non-compressible data), sequential read (unbuffered direct I/O with buffered fallback), optional 4K random-read IOPS, guaranteed cleanup of the temp file |
-| **Extra** (`-Deep`) | Installed software, startup entries, service summary and non-Microsoft automatic services, third-party and unsigned drivers, non-Microsoft scheduled tasks, listening ports, DNS servers, default gateways, SMB shares, inbound allow rules, printers, Hyper-V VMs, WSL distros, security hardening (SMBv1, LSA RunAsPPL, UAC, PowerShell logging, SmartScreen), ATA SMART attributes, live performance snapshot, present-device summary |
+| **Extra** (in `All`, or `-Deep`) | Installed software, startup entries, service summary and non-Microsoft automatic services, third-party and unsigned drivers, non-Microsoft scheduled tasks, listening ports, DNS servers, default gateways, SMB shares, inbound allow rules, printers, Hyper-V VMs, WSL distros, security hardening (SMBv1, LSA RunAsPPL, UAC, PowerShell logging, SmartScreen), ATA SMART attributes, live performance snapshot, present-device summary |
 | **Summary** | Overall verdict (`OK` / `WARNING` / `CRITICAL`), counts, and the full findings list |
 
 ---

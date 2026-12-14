@@ -2,6 +2,14 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.1] - 2026-12-14
+
+### Fixed
+- Zero-install in-memory execution (`iex (irm <raw-url>)` / `[scriptblock]::Create(...)`) no longer calls `exit` when the script is not elevated or is asked for `-ListSections`/`-Elevate`; it now returns cleanly so the user's PowerShell window is never closed. File-based runs keep their exit codes.
+
+### Changed
+- Documentation: added the one-line zero-install command; clarified that the default `All` selection already includes the Extra section (`-Quick` skips it, `-Deep` is kept as an explicit request).
+
 ## [3.0.0] - 2026-12-14
 
 First public release as **gowild** (renamed from `SystemAuditAndDriveTest.ps1`, originally v2.0.0).

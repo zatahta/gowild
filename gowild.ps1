@@ -155,7 +155,8 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.0'
+$script:GowildVersion = '3.0.1'
+$script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
 $script:Findings = New-Object 'System.Collections.Generic.List[object]'
 $script:FindingKeys = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -543,7 +544,7 @@ if ($ListSections) {
     Write-Host '  Stage4   Drive benchmark (sequential write/read, optional 4K read IOPS)'
     Write-Host '  Extra    Deep detail (software, services, drivers, tasks, security, live load)'
     Write-Host '  Summary  Health and risk scorecard'
-    exit 0
+    if ($script:InMemory) { return } else { exit 0 }
 }
 
 $isCore = $false
@@ -553,7 +554,7 @@ if ($isCore) {
     try { $onWindows = [bool]$IsWindows } catch { $onWindows = $true }
     if (-not $onWindows) {
         Write-Host '[ERROR] gowild is Windows only.' -ForegroundColor Red
-        exit 1
+        if ($script:InMemory) { return } else { exit 1 }
     }
 }
 
@@ -562,8 +563,8 @@ if (-not $elevated) {
     if ($Elevate) {
         if ([string]::IsNullOrWhiteSpace($PSCommandPath)) {
             Write-Host '[ERROR] -Elevate needs a script file on disk (it cannot relaunch an in-memory script).' -ForegroundColor Red
-            Write-Host '        Start an elevated PowerShell/Command Prompt first, or run the saved .ps1 file.' -ForegroundColor Yellow
-            exit 1
+            Write-Host '        Start an elevated PowerShell/Command Prompt first (the one-liner must be run from an elevated window).' -ForegroundColor Yellow
+            if ($script:InMemory) { return } else { exit 1 }
         }
         try {
             $exePath = (Get-Process -Id $PID).Path
@@ -602,11 +603,11 @@ if (-not $elevated) {
             Write-Host 'Requesting Administrator elevation via UAC...' -ForegroundColor Yellow
             Write-Host 'The elevated window stays open when the audit finishes.' -ForegroundColor DarkGray
             Start-Process -FilePath $exePath -Verb RunAs -WorkingDirectory $workDir -ArgumentList $argString | Out-Null
-            exit 0
+            if ($script:InMemory) { return } else { exit 0 }
         }
         catch {
             Write-Host ('[ERROR] Failed to elevate: {0}' -f $_.Exception.Message) -ForegroundColor Red
-            exit 1
+            if ($script:InMemory) { return } else { exit 1 }
         }
     }
     else {
@@ -616,8 +617,9 @@ if (-not $elevated) {
         Write-Host 'Run from an elevated PowerShell or Command Prompt:' -ForegroundColor Yellow
         Write-Host '  gowild' -ForegroundColor White
         Write-Host '  powershell -ExecutionPolicy Bypass -File .\gowild.ps1' -ForegroundColor White
+        Write-Host '  (or run the one-liner inside an already-elevated PowerShell window)' -ForegroundColor Gray
         Write-Host 'Or add -Elevate to trigger a UAC prompt automatically.' -ForegroundColor Gray
-        exit 1
+        if ($script:InMemory) { return } else { exit 1 }
     }
 }
 
