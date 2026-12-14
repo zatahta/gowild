@@ -14,7 +14,7 @@ gowild -OutputDir C:\Reports   # writes .log + .json + .html + .csv
 
 ## Highlights
 
-- **Read-only by design.** No CPU/GPU/RAM stress tests. The only write is the temporary benchmark file, which is deleted in a `finally` block.
+- **Read-only by design.** No CPU/GPU/RAM stress tests. The only persistent writes are the temporary benchmark file (deleted in `finally`) and an optional battery-report XML in `%TEMP%` (also deleted).
 - **Works on Windows PowerShell 5.1 and PowerShell 7+.** Pure ASCII, fixed-width tables (no truncated columns), UTF-8 logs without ANSI noise.
 - **Six sections:** Stage 1 (OS/security), Stage 2 (hardware), Stage 3 (admin diagnostics), Stage 4 (drive benchmark), Extra (deep detail), Summary (scorecard).
 - **Deep extras (`-Deep`):** installed software, startup programs, services, third-party/unsigned drivers, scheduled tasks, listening ports, DNS/routes/SMB shares, printers, Hyper-V/WSL, security hardening, ATA SMART attributes, live performance snapshot.
@@ -26,7 +26,7 @@ gowild -OutputDir C:\Reports   # writes .log + .json + .html + .csv
   - Windows Update history via the WU COM API (not just `Get-HotFix`)
   - Non-English Windows friendly event-log handling
   - `-Elevate` relaunch via encoded command, keeping the elevated window open and preserving relative paths
-- **Safe sharing:** `-Redact` masks serial numbers, UUIDs, MAC addresses, IP addresses and product keys in console, log, JSON, HTML and CSV.
+- **Safe sharing:** `-Redact` masks serial numbers, UUIDs, MAC addresses, IP addresses, product keys, hostname, user/domain names, profile paths, custom local account names, printer/share names, SIDs and URLs in console, log, JSON, HTML and CSV.
 
 ---
 
@@ -173,9 +173,10 @@ produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
 
 - gowild does not make network requests and does not upload anything.
 - It reads the registry, WMI/CIM, event logs, storage reliability counters, TPM and BitLocker state — all **read-only**.
-- Use `-Redact` before sharing a report with a client or posting it online: serial numbers, UUIDs, MAC addresses, IP addresses and product keys are masked in every output.
-- The only file gowild creates besides your requested reports is the temporary benchmark file in the target folder, which is always removed in a `finally` block.
-- `gowild.ps1` is plain ASCII, and the repository ships with a parse/lint CI workflow.
+- **Without `-Redact` the report is plain-text full disclosure.** That includes the full OEM Windows product key (`OA3xOriginalProductKey`) when firmware exposes it, serial numbers, UUIDs, MAC addresses, local IPs, hostname, user and account names, and paths. Use `-Redact` before sharing a report with a client or posting it online.
+- **With `-Redact`:** serial numbers, UUIDs, MAC addresses, IP addresses, product keys, hostname, user/domain names, profile paths (`C:\Users\<name>`), custom local account names, printer/share names, SIDs and URLs are masked in console, log, JSON, HTML and CSV output. Installed-software titles, hardware models, service/task names, and free-text event-log messages are **not** guaranteed to be masked — review a report before making it public.
+- **Temporary files:** the drive benchmark writes a temporary file in the target folder (always removed in `finally`); the battery-health fallback writes a randomly named XML to `%TEMP%` (removed in `finally`); and `Add-Type` compiles the small direct-I/O helper in memory (the .NET compiler may use transient temp files that it cleans up itself).
+- `gowild.ps1` is plain ASCII (enforced in CI), and the repository ships with a parse/lint CI workflow.
 
 ---
 
@@ -184,7 +185,7 @@ produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
 ```bash
 git init
 git add .
-git commit -m "gowild v3.0.0"
+git commit -m "gowild v3.0.7"
 git branch -M main
 # create an empty repo named "gowild" on github.com, then:
 git remote add origin https://github.com/zatahta/gowild.git
@@ -194,8 +195,8 @@ git push -u origin main
 Optional release tag:
 
 ```bash
-git tag v3.0.0
-git push origin v3.0.0
+git tag v3.0.7
+git push origin v3.0.7
 ```
 
 Raw URL for the run-from-anywhere one-liner:
@@ -207,7 +208,7 @@ https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1
 Pinned-to-tag URL (recommended for client machines):
 
 ```
-https://raw.githubusercontent.com/zatahta/gowild/v3.0.0/gowild.ps1
+https://raw.githubusercontent.com/zatahta/gowild/v3.0.7/gowild.ps1
 ```
 
 If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.

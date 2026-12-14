@@ -24,6 +24,14 @@ jobs:
           }
           Write-Host "Parse OK"
 
+      - name: Enforce ASCII-only script
+        shell: powershell
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("$PWD\gowild.ps1")
+          $bad = @($bytes | Where-Object { $_ -gt 127 -or ($_ -lt 32 -and $_ -ne 9 -and $_ -ne 10 -and $_ -ne 13) })
+          if ($bad.Count -gt 0) { throw "Non-ASCII or control bytes found: $($bad.Count)" }
+          Write-Host "ASCII OK"
+
       - name: PSScriptAnalyzer
         shell: powershell
         run: |

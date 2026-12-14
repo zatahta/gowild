@@ -53,11 +53,13 @@
     Add a bounded 4K random read pass to Stage4 (10000 operations).
 
 .PARAMETER Deep
-    Include the Extra section (software, services, drivers, tasks, network detail,
-    security hardening, SMART attributes, live performance snapshot).
+    Explicitly request the Extra section (software, services, drivers, tasks, network
+    detail, security hardening, SMART attributes, live performance snapshot). The
+    default -Sections All already includes Extra, so -Deep is optional and kept for
+    readability/compatibility.
 
 .PARAMETER Quick
-    Skip the heavyweight extras even if -Deep is set, and keep the run short.
+    Skip the Extra section for a shorter run (even if -Deep was given).
 
 .PARAMETER NoPrompt
     Never prompt. The benchmark uses its default target or is skipped.
@@ -75,7 +77,12 @@
     Warn when the newest installed update is older than this many days. Default 60.
 
 .PARAMETER Redact
-    Mask serial numbers, UUIDs, MAC addresses, IP addresses and product keys.
+    Mask identifying values in console, log, JSON, HTML, CSV and PassThru output:
+    serial numbers, UUIDs, MAC addresses, IP addresses, product keys, hostname,
+    user/domain names, profile paths, local custom account names, printer/share
+    names, SIDs and URLs. Without -Redact the full OEM product key and all hardware
+    identifiers are printed in plain text. Installed-software titles, device models,
+    service/task names and event-log message text are not guaranteed to be masked.
 
 .PARAMETER Elevate
     Relaunch through UAC when not running as Administrator.
@@ -155,7 +162,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.0.6'
+$script:GowildVersion = '3.0.7'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:EventProviderNames = $null
@@ -240,6 +247,7 @@ function Write-Line {
         [string]$Text = '',
         [ConsoleColor]$Color = [ConsoleColor]::Gray
     )
+    $Text = Protect-Text $Text
     $script:LogLines.Add($Text)
     if ($script:UseColor) {
         Write-Host $Text -ForegroundColor $Color
@@ -257,6 +265,7 @@ function Write-KV {
         [ConsoleColor]$ValueColor = [ConsoleColor]::White
     )
     $valStr = if ($null -eq $Value) { 'N/A' } elseif ([string]::IsNullOrWhiteSpace([string]$Value)) { 'N/A' } else { [string]$Value }
+    $valStr = Protect-Text $valStr
     $label = ('  {0}' -f $Key).PadRight($KeyWidth)
     $script:LogLines.Add(('{0}: {1}' -f $label, $valStr))
     if ($script:UseColor) {
@@ -314,6 +323,7 @@ function Write-Table {
         foreach ($c in $Columns) {
             $raw = Get-Prop $r $c ''
             $s = ([string]$raw).Trim()
+            $s = Protect-Text $s
             if ($s -eq 'N/A' -or $s -eq '-') { $s = '' }
             if ($s.Length -gt $MaxCell) { $s = $s.Substring(0, [Math]::Max(1, $MaxCell - 3)) + '...' }
             if ($s.Length -gt 0) { $hasValue = $true }
@@ -477,6 +487,76 @@ function Protect-Value {
     }
 }
 
+# ==============================================================================
+# Text-level redaction (hostnames, users, paths, URLs, SIDs, account names)
+# ==============================================================================
+$script:RedactTerms = New-Object 'System.Collections.Generic.List[object]'
+$script:RedactTermKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+function Add-RedactTerm {
+    param([string]$Value, [string]$Placeholder)
+    if (-not $Redact.IsPresent) { return }
+    if ([string]::IsNullOrWhiteSpace($Value)) { return }
+    $v = $Value.Trim()
+    if ($v.Length -lt 2) { return }
+    if ($script:RedactTermKeys.Contains($v)) { return }
+    [void]$script:RedactTermKeys.Add($v)
+    $script:RedactTerms.Add([PSCustomObject]@{ Term = $v; Placeholder = $Placeholder })
+}
+
+function Protect-Text {
+    param([string]$Text)
+    if (-not $Redact.IsPresent -or [string]::IsNullOrEmpty($Text)) { return $Text }
+    $out = $Text
+    $ordered = @($script:RedactTerms | Sort-Object -Property @{ Expression = { $_.Term.Length } } -Descending)
+    foreach ($t in $ordered) {
+        $escaped = [Regex]::Escape($t.Term)
+        $out = [Regex]::Replace($out, ('(?i)(?<![A-Za-z0-9_])' + $escaped + '(?![A-Za-z0-9_])'), $t.Placeholder)
+    }
+    $out = [Regex]::Replace($out, 'https?://[^\s''"<>]+', '<URL>')
+    $out = [Regex]::Replace($out, 'S-1-5-21(?:-\d+){2,}', '<SID>')
+    return $out
+}
+
+function Protect-ObjectDeep {
+    param($InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [string]) { return (Protect-Text $InputObject) }
+    if ($InputObject -is [System.ValueType]) { return $InputObject }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($k in @($InputObject.Keys)) {
+            $copy[$k] = Protect-ObjectDeep -InputObject $InputObject[$k]
+        }
+        return $copy
+    }
+    if ($InputObject -is [System.Collections.IEnumerable]) {
+        $list = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($item in $InputObject) {
+            $list.Add((Protect-ObjectDeep -InputObject $item))
+        }
+        return ,$list
+    }
+    $props = [ordered]@{}
+    foreach ($p in $InputObject.PSObject.Properties) {
+        $props[$p.Name] = Protect-ObjectDeep -InputObject $p.Value
+    }
+    return [PSCustomObject]$props
+}
+
+function Initialize-Redaction {
+    if (-not $Redact.IsPresent) { return }
+    $user = $env:USERNAME
+    $dom = $env:USERDOMAIN
+    if ($env:COMPUTERNAME) { Add-RedactTerm -Value $env:COMPUTERNAME -Placeholder '<HOST>' }
+    if ($user) { Add-RedactTerm -Value $user -Placeholder '<USER>' }
+    if ($dom) {
+        if ($dom -ine $env:COMPUTERNAME) { Add-RedactTerm -Value $dom -Placeholder '<DOMAIN>' }
+        if ($user) { Add-RedactTerm -Value ('{0}\{1}' -f $dom, $user) -Placeholder '<DOMAIN>\<USER>' }
+    }
+    if ($env:USERPROFILE) { Add-RedactTerm -Value $env:USERPROFILE -Placeholder '<PROFILE>' }
+}
+
 function Add-Finding {
     param(
         [ValidateSet('CRITICAL', 'WARNING', 'INFO')]
@@ -484,6 +564,7 @@ function Add-Finding {
         [string]$Category,
         [string]$Message
     )
+    $Message = Protect-Text $Message
     $key = '{0}|{1}' -f $Severity, $Message
     if (-not $script:FindingKeys.Add($key)) { return }
     $script:Findings.Add([PSCustomObject]@{
@@ -759,6 +840,8 @@ $script:Ctx = @{
     WmiDisks       = @()
     Batteries      = @()
     GPUs           = @()
+    PnPEntities    = @()
+    SignedDrivers  = @()
 }
 
 function Initialize-Context {
@@ -772,10 +855,15 @@ function Initialize-Context {
     $script:Ctx.WmiDisks = @(Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction SilentlyContinue)
     $script:Ctx.Batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue)
     $script:Ctx.GPUs = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue)
+    $script:Ctx.PnPEntities = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue)
+    if ($script:Run.ContainsKey('Extra') -and $script:Run['Extra']) {
+        $script:Ctx.SignedDrivers = @(Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction SilentlyContinue)
+    }
 }
 
 try { Initialize-Context }
 catch { Add-DataError -Section 'Inventory context' -Message $_.Exception.Message }
+try { Initialize-Redaction } catch { }
 
 $script:Data.Metadata = [ordered]@{
     Tool            = 'gowild'
@@ -982,9 +1070,16 @@ if (Test-SectionEnabled 'Stage1') {
         }
         catch { }
 
+        if ($Redact.IsPresent) {
+            if ($tenantName -and $tenantName -ne 'N/A') { Add-RedactTerm -Value $tenantName -Placeholder '<TENANT>' }
+            if ($cs -and (Get-Prop $cs 'PartOfDomain' $false)) {
+                $domVal = [string](Get-Prop $cs 'Domain' '')
+                if ($domVal) { Add-RedactTerm -Value $domVal -Placeholder '<DOMAIN>' }
+            }
+        }
         $orgManaged = ($entraJoined -eq 'YES') -or ($mdmUrl -ne 'None' -and -not [string]::IsNullOrWhiteSpace($mdmUrl)) -or ($autopilotEnrolled -like 'Yes*')
         if ($orgManaged) {
-            Add-Finding -Severity 'WARNING' -Category 'Provisioning' -Message ("Device is organizationally managed (EntraJoined=$entraJoined, MDM=$mdmUrl, Autopilot=$autopilotEnrolled).")
+            Add-Finding -Severity 'INFO' -Category 'Provisioning' -Message ("Device is organizationally managed (EntraJoined=$entraJoined, MDM=$mdmUrl, Autopilot=$autopilotEnrolled).")
         }
 
         # Virtualization and hardening
@@ -1017,21 +1112,41 @@ if (Test-SectionEnabled 'Stage1') {
         }
         catch { $credGuard = 'Not Exposed' }
 
-        # Defender and firewall
+        # Defender and firewall (third-party AV / passive mode is not a failure)
         $defRealTime = 'N/A'
         $defTamper = 'N/A'
         $defSig = 'N/A'
         $defAsrCount = 'N/A'
         $defExclusions = 0
+        $defMode = 'N/A'
+        $thirdPartyAv = @()
+        try {
+            $thirdPartyAv = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | Where-Object {
+                    $dn = [string](Get-Prop $_ 'displayName' '')
+                    $dn -and ($dn -notmatch 'Windows Defender|Microsoft Defender')
+                })
+        }
+        catch { }
         try {
             $mp = Get-MpComputerStatus -ErrorAction Stop
             $defRealTime = [string](Get-Prop $mp 'RealTimeProtectionEnabled' 'N/A')
             $defTamper = [string](Get-Prop $mp 'IsTamperProtected' 'N/A')
+            $defMode = [string](Get-Prop $mp 'AMRunningMode' 'N/A')
             $sigAge = Get-Prop $mp 'AntivirusSignatureAge' 'N/A'
             $sigDate = Format-Date (Get-Prop $mp 'AntivirusSignatureLastUpdated' $null) 'yyyy-MM-dd' 'Unknown'
             $defSig = '{0} day(s) (updated {1})' -f $sigAge, $sigDate
             if ($defRealTime -eq 'False') {
-                Add-Finding -Severity 'WARNING' -Category 'Security' -Message 'Windows Defender real-time protection is disabled.'
+                $passive = ($defMode -match 'Passive|EDR Block|Not supported|Disabled') -or ($thirdPartyAv.Count -gt 0)
+                if ($passive) {
+                    $who = 'AMRunningMode=' + $defMode
+                    if ($thirdPartyAv.Count -gt 0) {
+                        $who = (@($thirdPartyAv | ForEach-Object { [string](Get-Prop $_ 'displayName' 'third-party AV') }) -join ', ')
+                    }
+                    Add-Finding -Severity 'INFO' -Category 'Security' -Message ("Windows Defender real-time protection is passive (AMRunningMode={0}; {1})." -f $defMode, $who)
+                }
+                else {
+                    Add-Finding -Severity 'WARNING' -Category 'Security' -Message 'Windows Defender real-time protection is disabled.'
+                }
             }
             if ($defTamper -eq 'False') {
                 Add-Finding -Severity 'INFO' -Category 'Security' -Message 'Windows Defender tamper protection is disabled.'
@@ -1051,10 +1166,8 @@ if (Test-SectionEnabled 'Stage1') {
             catch { }
         }
         catch {
-            $avList = @()
-            try { $avList = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction SilentlyContinue) } catch { }
-            if ($avList.Count -gt 0) {
-                $names = @($avList | ForEach-Object { Get-Prop $_ 'displayName' 'unknown' })
+            if ($thirdPartyAv.Count -gt 0) {
+                $names = @($thirdPartyAv | ForEach-Object { [string](Get-Prop $_ 'displayName' 'unknown') })
                 $defRealTime = 'Third party: {0}' -f ($names -join ', ')
             }
         }
@@ -1267,7 +1380,7 @@ if (Test-SectionEnabled 'Stage1') {
         Write-KV 'Windows Autopilot Cache' $autopilotEnrolled
         Write-KV 'BIOS Virtualization / Hypervisor' ('VT={0} | HypervisorActive={1} | HyperV={2}' -f $biosVirt, $hypervisorPresent, $hyperV)
         Write-KV 'VBS / Memory Integrity / Credential Guard' ('VBS={0} | HVCI={1} | CredGuard={2}' -f $vbs, $hvci, $credGuard)
-        Write-KV 'Defender Real-Time / Tamper' ('RealTime={0} | Tamper={1}' -f $defRealTime, $defTamper)
+        Write-KV 'Defender Real-Time / Mode / Tamper' ('RealTime={0} | Mode={1} | Tamper={2}' -f $defRealTime, $defMode, $defTamper)
         Write-KV 'Defender Signatures / ASR / Exclusions' ('{0} | ASR rules={1} | exclusions={2}' -f $defSig, $defAsrCount, $defExclusions)
         Write-KV 'Windows Firewall Profiles' $fwProfiles
         Write-KV 'Latest Installed Update' $updateStr
@@ -1316,6 +1429,7 @@ if (Test-SectionEnabled 'Stage1') {
             CredentialGuard  = $credGuard
             DefenderRealTime = $defRealTime
             DefenderTamper   = $defTamper
+            DefenderMode     = $defMode
             DefenderSigAge   = $defSig
             DefenderASR      = $defAsrCount
             DefenderExcl     = $defExclusions
@@ -1440,8 +1554,9 @@ if (Test-SectionEnabled 'Stage2') {
         try { $board = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1 } catch { }
         $chipsetHint = @()
         try {
-            $chipsetHint = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "Name LIKE '%SMBus%' OR Name LIKE '%LPC%' OR Name LIKE '%Host Bridge%'" -ErrorAction Stop |
-                    Select-Object -First 3 | ForEach-Object { Get-Prop $_ 'Name' '' } | Where-Object { $_ })
+            $chipsetHint = @($script:Ctx.PnPEntities |
+                    Where-Object { ([string](Get-Prop $_ 'Name' '')) -match 'SMBus|LPC|Host Bridge' } |
+                    Select-Object -First 3 | ForEach-Object { [string](Get-Prop $_ 'Name' '') } | Where-Object { $_ })
         }
         catch { }
         $mbMfg = Format-Text (Get-Prop $board 'Manufacturer')
@@ -1911,7 +2026,7 @@ if (Test-SectionEnabled 'Stage2') {
 
         $pciSummary = 'N/A'
         try {
-            $allPnp = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue)
+            $allPnp = @($script:Ctx.PnPEntities)
             $pciDevs = @($allPnp | Where-Object { ([string](Get-Prop $_ 'PNPDeviceID' '')) -like 'PCI\*' })
             if ($pciDevs.Count -gt 0) {
                 $groups = @($pciDevs | Group-Object -Property { [string](Get-Prop $_ 'PNPClass' 'Unknown') } | Sort-Object -Property Count -Descending | Select-Object -First 8)
@@ -2002,21 +2117,6 @@ function Get-XmlValue {
     return $null
 }
 
-function Get-EventProviderSet {
-    if ($null -eq $script:EventProviderNames) {
-        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        try {
-            foreach ($p in @(Get-WinEvent -ListProvider -ErrorAction Stop)) {
-                $pn = [string](Get-Prop $p 'Name' '')
-                if ($pn) { [void]$set.Add($pn) }
-            }
-        }
-        catch { }
-        $script:EventProviderNames = $set
-    }
-    return ,$script:EventProviderNames
-}
-
 function Write-EventSection {
     param(
         [string]$Label,
@@ -2027,14 +2127,9 @@ function Write-EventSection {
         [string]$Severity = 'WARNING'
     )
     $events = New-Object 'System.Collections.Generic.List[object]'
-    $registered = Get-EventProviderSet
-    $filterByProvider = ($registered.Count -gt 0)
     $queryIssues = New-Object 'System.Collections.Generic.List[string]'
-    $queried = 0
 
     foreach ($prov in $Providers) {
-        if ($filterByProvider -and -not $registered.Contains($prov)) { continue }
-        $queried++
         $filter = @{ LogName = $LogName; ProviderName = $prov }
         if ($null -ne $Since) { $filter['StartTime'] = $Since }
         if ($Ids.Count -gt 0) { $filter['Id'] = $Ids }
@@ -2330,7 +2425,10 @@ if (Test-SectionEnabled 'Stage3') {
             45 = 'Not connected'; 52 = 'Driver signature invalid'
         }
         $problemDevs = @()
-        try { $problemDevs = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -ErrorAction Stop) } catch { }
+        try {
+            $problemDevs = @($script:Ctx.PnPEntities | Where-Object { $codeVal = 0; try { $codeVal = [int](Get-Prop $_ 'ConfigManagerErrorCode' 0) } catch { $codeVal = 0 }; $codeVal -ne 0 })
+        }
+        catch { }
         $probRows = New-Object 'System.Collections.Generic.List[object]'
         if ($problemDevs.Count -gt 0) {
             foreach ($pdv in $problemDevs) {
@@ -2498,8 +2596,39 @@ if (Test-SectionEnabled 'Stage3') {
         $localUserData = New-Object 'System.Collections.Generic.List[object]'
         try {
             $adminGroup = Get-LocalGroup -SID 'S-1-5-32-544' -ErrorAction Stop
-            $adminMembers = @(Get-LocalGroupMember -Group $adminGroup.Name -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name })
+            $adminMembers = New-Object 'System.Collections.Generic.List[string]'
+            $memberQueryOk = $false
+            try {
+                $membersRaw = @(Get-LocalGroupMember -Group $adminGroup.Name -ErrorAction Stop)
+                foreach ($m in $membersRaw) {
+                    $mn = [string](Get-Prop $m 'Name' '')
+                    if ($mn) { $adminMembers.Add($mn) }
+                }
+                $memberQueryOk = $true
+            }
+            catch { $memberQueryOk = $false }
+            if (-not $memberQueryOk -or $adminMembers.Count -eq 0) {
+                # Fallback when Get-LocalGroupMember fails (for example an orphaned SID in the group)
+                $ng = Invoke-Native -FilePath 'net.exe' -Arguments @('localgroup', 'administrators') -TimeoutSeconds 10
+                if ($ng.Ok -and $ng.Output.Count -gt 0) {
+                    $afterDash = $false
+                    foreach ($ln in $ng.Output) {
+                        $t = ([string]$ln).Trim()
+                        if ($t -match '^-{3,}$') { $afterDash = $true; continue }
+                        if (-not $afterDash) { continue }
+                        if ($t -eq '' -or $t -match '\s') { continue }
+                        if (-not ($adminMembers -contains $t)) { $adminMembers.Add($t) }
+                    }
+                }
+            }
             $localUsers = @(Get-LocalUser -ErrorAction Stop)
+            if ($Redact.IsPresent) {
+                $builtinAccounts = @('Administrator', 'Guest', 'DefaultAccount', 'WDAGUtilityAccount', 'systemprofile')
+                foreach ($luTmp in $localUsers) {
+                    $nmTmp = [string](Get-Prop $luTmp 'Name' '')
+                    if ($nmTmp -and ($builtinAccounts -notcontains $nmTmp)) { Add-RedactTerm -Value $nmTmp -Placeholder '<ACCOUNT>' }
+                }
+            }
             $userRows = New-Object 'System.Collections.Generic.List[object]'
             $enabledAdmins = New-Object 'System.Collections.Generic.List[string]'
             foreach ($lu in $localUsers) {
@@ -2859,6 +2988,10 @@ public static class GowildDirectIO {
     private static extern bool VirtualFree(
         IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFilePointerEx(
+        SafeFileHandle hFile, long liDistanceToMove, out long lpNewFilePointer, uint dwMoveMethod);
+
     public static long ReadSequentialNoBuffering(string path, int chunkSize) {
         IntPtr alignedBuf = IntPtr.Zero;
         try {
@@ -2883,6 +3016,52 @@ public static class GowildDirectIO {
                 if (totalRead == 0 && !ok) {
                     int err = Marshal.GetLastWin32Error();
                     if (err != 0) throw new System.ComponentModel.Win32Exception(err);
+                }
+                return totalRead;
+            }
+        }
+        finally {
+            if (alignedBuf != IntPtr.Zero) {
+                VirtualFree(alignedBuf, UIntPtr.Zero, MEM_RELEASE);
+            }
+        }
+    }
+
+    public static long ReadRandomNoBuffering(string path, long fileLength, int blockSize, int operations, int seed) {
+        IntPtr alignedBuf = IntPtr.Zero;
+        try {
+            alignedBuf = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)blockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (alignedBuf == IntPtr.Zero) {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            using (SafeFileHandle handle = CreateFile(
+                path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero,
+                OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) {
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                long blocks = fileLength / blockSize;
+                if (blocks < 1) return 0;
+                uint state = (uint)seed;
+                if (state == 0) state = 1;
+                long totalRead = 0;
+                long newPos = 0;
+                uint bytesRead = 0;
+                for (int i = 0; i < operations; i++) {
+                    state = (uint)((1664525u * state + 1013904223u) & 0xFFFFFFFFu);
+                    long blockIndex = (long)state % blocks;
+                    long offset = blockIndex * (long)blockSize;
+                    if (!SetFilePointerEx(handle, offset, out newPos, 0)) {
+                        break;
+                    }
+                    if (!ReadFile(handle, alignedBuf, (uint)blockSize, out bytesRead, IntPtr.Zero)) {
+                        break;
+                    }
+                    if (bytesRead != (uint)blockSize) {
+                        break;
+                    }
+                    totalRead += bytesRead;
                 }
                 return totalRead;
             }
@@ -2945,32 +3124,33 @@ public static class GowildDirectIO {
                     if ($actualReadBytes -le 0) { $actualReadBytes = $totalBytes }
                     $readMBs = ($actualReadBytes / 1MB) / $readSec
 
-                    # --- Optional 4K random read ---
+                    # --- Optional 4K random read (unbuffered direct I/O, no page-cache inflation) ---
                     $iopsValue = $null
                     $iopsOps = 0
                     if ($IopsTest) {
-                        Write-Line '  Running 4K random read pass (bounded to 8 s / 10000 ops, buffered)...' -Color Cyan
                         $totalBlocks = [int64][Math]::Floor($totalBytes / 4096)
-                        if ($totalBlocks -gt 0 -and $totalBlocks -lt 2147483647) {
-                            $rng2 = New-Object System.Random(7)
-                            $buf4k = New-Object 'byte[]' 4096
-                            $swIops = [System.Diagnostics.Stopwatch]::StartNew()
-                            $fsRnd = $null
+                        if ($totalBlocks -gt 0 -and $totalBlocks -lt 2147483647 -and (-not $isClm) -and ('GowildDirectIO' -as [type])) {
                             try {
-                                $fsRnd = New-Object System.IO.FileStream($tempFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read, 4096, [System.IO.FileOptions]::RandomAccess)
+                                Write-Line '  Running 4K random read pass (bounded to 8 s / 10000 ops, unbuffered)...' -Color Cyan
+                                $swIops = [System.Diagnostics.Stopwatch]::StartNew()
+                                $seed = 12345
                                 while ($iopsOps -lt 10000 -and $swIops.Elapsed.TotalSeconds -lt 8) {
-                                    $off = [int64]$rng2.Next(0, [int]$totalBlocks) * 4096
-                                    [void]$fsRnd.Seek($off, [System.IO.SeekOrigin]::Begin)
-                                    $r = $fsRnd.Read($buf4k, 0, 4096)
-                                    if ($r -le 0) { break }
-                                    $iopsOps++
+                                    $batch = [Math]::Min(200, 10000 - $iopsOps)
+                                    $batchBytes = [int64][GowildDirectIO]::ReadRandomNoBuffering($tempFile, $totalBytes, 4096, $batch, $seed)
+                                    if ($batchBytes -le 0) { break }
+                                    $iopsOps += [int]($batchBytes / 4096)
+                                    $seed = $seed + 7919
+                                    if ($seed -gt 2000000000) { $seed = 12345 }
+                                }
+                                $swIops.Stop()
+                                if ($swIops.Elapsed.TotalSeconds -gt 0 -and $iopsOps -gt 0) {
+                                    $iopsValue = [Math]::Round($iopsOps / $swIops.Elapsed.TotalSeconds, 0)
                                 }
                             }
-                            finally { if ($fsRnd) { try { $fsRnd.Dispose() } catch { } } }
-                            $swIops.Stop()
-                            if ($swIops.Elapsed.TotalSeconds -gt 0) {
-                                $iopsValue = [Math]::Round($iopsOps / $swIops.Elapsed.TotalSeconds, 0)
-                            }
+                            catch { $iopsValue = $null }
+                        }
+                        if ($null -eq $iopsValue) {
+                            Write-Note 'Random 4K read could not be measured with unbuffered direct I/O on this target.'
                         }
                     }
 
@@ -2978,7 +3158,7 @@ public static class GowildDirectIO {
                     Write-KV 'Write Speed (Sequential)' ('{0:N2} MB/s  ({1:N2} s, WriteThrough)' -f $writeMBs, $writeSec) -ValueColor 'Green'
                     Write-KV 'Read Speed (Sequential)' ('{0:N2} MB/s  ({1:N2} s, {2})' -f $readMBs, $readSec, $readMode) -ValueColor 'Green'
                     if ($null -ne $iopsValue) {
-                        Write-KV 'Random 4K Read (approx.)' ('{0:N0} IOPS ({1} ops, buffered)' -f $iopsValue, $iopsOps) -ValueColor 'Green'
+                        Write-KV 'Random 4K Read (Unbuffered)' ('{0:N0} IOPS ({1} ops, direct I/O)' -f $iopsValue, $iopsOps) -ValueColor 'Green'
                     }
                     Write-Note 'Note: the write pass uses FileOptions.WriteThrough with non-compressible pseudo-random data,'
                     Write-Note 'so the OS write-back cache does not inflate the number (SSD SLC cache can still boost short bursts).'
@@ -3139,7 +3319,7 @@ if (Test-SectionEnabled 'Extra') {
     # --- Third-party drivers ---
     Write-Head 'Drivers (Third-Party Signed Drivers)'
     try {
-        $drv = @(Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction Stop)
+        $drv = @($script:Ctx.SignedDrivers)
         $thirdPartyDrv = @($drv | Where-Object {
                 $prov = [string](Get-Prop $_ 'DriverProviderName' '')
                 $prov -and ($prov -notmatch '^Microsoft')
@@ -3227,6 +3407,12 @@ if (Test-SectionEnabled 'Extra') {
 
         $shares = @()
         try { $shares = @(Get-SmbShare -ErrorAction Stop | Where-Object { [string](Get-Prop $_ 'Name' '') -notlike '*$' }) } catch { }
+        if ($Redact.IsPresent) {
+            foreach ($shTmp in $shares) {
+                $snTmp = [string](Get-Prop $shTmp 'Name' '')
+                if ($snTmp) { Add-RedactTerm -Value $snTmp -Placeholder '<SHARE>' }
+            }
+        }
         Write-KV 'SMB Shares' $(if ($shares.Count -gt 0) { (@($shares | ForEach-Object { '{0} ({1})' -f (Get-Prop $_ 'Name' '?'), (Get-Prop $_ 'Path' '') }) -join '; ') } else { 'None' })
 
         $enabledRules = 'N/A'
@@ -3245,6 +3431,12 @@ if (Test-SectionEnabled 'Extra') {
     Write-Head 'Printers'
     try {
         $printers = @(Get-Printer -ErrorAction Stop)
+        if ($Redact.IsPresent) {
+            foreach ($prTmp in $printers) {
+                $pnTmp = [string](Get-Prop $prTmp 'Name' '')
+                if ($pnTmp -and ($pnTmp -notmatch '^(Microsoft Print to PDF|Microsoft XPS Document Writer|OneNote \(Desktop\)|Fax)$')) { Add-RedactTerm -Value $pnTmp -Placeholder '<PRINTER>' }
+            }
+        }
         if ($printers.Count -eq 0) { Write-KV 'Printers' 'None' }
         else {
             $prRows = New-Object 'System.Collections.Generic.List[object]'
@@ -3383,6 +3575,7 @@ if (Test-SectionEnabled 'Extra') {
                     if (-not $smartAttrNames.ContainsKey($attrId)) { continue }
                     $raw = [int64]0
                     for ($b = 0; $b -lt 6; $b++) { $raw = $raw -bor ([int64]$bytes[$off + 5 + $b] -shl (8 * $b)) }
+                    if ($attrId -eq 194) { $raw = $raw -band 0xFF }
                     $smartRows.Add([PSCustomObject]@{
                             Disk     = $inst
                             Attr     = ('{0} {1}' -f $attrId, $smartAttrNames[$attrId])
@@ -3530,6 +3723,9 @@ finally {
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $exportMessages = New-Object 'System.Collections.Generic.List[string]'
+    if ($Redact.IsPresent) {
+        try { $script:Data = Protect-ObjectDeep -InputObject $script:Data } catch { }
+    }
 
     if ($logFile) {
         try {

@@ -2,6 +2,27 @@
 
 All notable changes to gowild are documented here.
 
+## [3.0.7] - 2026-12-14
+
+### Security / privacy fixes (from external code review)
+- `-Redact` now masks far more than serials: hostname, user/domain names, user-profile paths (`C:\Users\<name>`), custom local account names, tenant name, domain, URLs (MDM etc.), SIDs, and discovered printer/share names — applied to console, log, JSON, HTML, CSV and `-PassThru` output via a text-level filter plus a deep scrub of exported structured data.
+- README/help now state plainly that without `-Redact` the full OEM Windows key (`OA3xOriginalProductKey`) and all identifiers are printed, and list what redaction does not guarantee (software titles, device models, service/task names, event-log messages).
+
+### Fixed
+- Defender false WARNING: when a third-party antivirus is active or Defender runs in `AMRunningMode` Passive/EDR Block/Not supported, the finding is now INFO (and the mode is shown) instead of claiming real-time protection is disabled.
+- Organizationally managed devices (Entra/MDM/Autopilot) now produce an INFO finding instead of WARNING, so a healthy corporate PC no longer gets an overall WARNING just for being managed.
+- Optional `-IopsTest` 4K random read now uses unbuffered direct I/O (`FILE_FLAG_NO_BUFFERING` + `SetFilePointerEx` + aligned buffer) instead of buffered reads, so it is not inflated by the Windows page cache.
+- ATA SMART attribute 194 (temperature) raw value is masked to its low byte instead of printing the packed min/max value.
+- Local Administrators audit falls back to parsing `net localgroup administrators` if `Get-LocalGroupMember` fails (for example an orphaned SID), instead of marking every account as non-admin.
+
+### Performance
+- Removed the full `Get-WinEvent -ListProvider` enumeration; missing providers are detected lazily only when a per-provider query fails.
+- `Win32_PnPEntity` is queried once in `Initialize-Context` and reused for the chipset hint, PCI summary and Device Manager problem list; `Win32_PnPSignedDriver` is collected once and only when the Extra section runs.
+
+### Docs / CI
+- Documented temporary files (benchmark file, battery-report XML, Add-Type compiler temp files) and corrected `-Deep` docs (default `All` already includes Extra; `-Quick` skips it); version examples updated.
+- CI now enforces that `gowild.ps1` is pure ASCII (byte check), in addition to parsing and PSScriptAnalyzer.
+
 ## [3.0.6] - 2026-12-14
 
 ### Changed (polish from the second real-machine run)
