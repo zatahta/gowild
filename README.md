@@ -21,8 +21,10 @@ Whether you are buying a second-hand laptop, reselling a refurbished desktop, or
 
 ```
 gowild                 # full audit, interactive drive test
+gowild -Deep           # full deep audit (non-redacted, real identifiers)
 gowild -Deep -Redact   # plus software/services/drivers/SMART, identifiers masked
-gowild -OutputDir C:\Reports   # writes .log + .json + .html + .csv
+gowild -OutputDir C:\Reports             # non-redacted reports (.log/.json/.html/.csv)
+gowild -Redact -OutputDir C:\Reports     # redacted reports (identifiers masked)
 ```
 
 ---
