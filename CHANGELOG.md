@@ -2,6 +2,11 @@
 
 All notable changes to gowild are documented here.
 
+## [Unreleased]
+
+### Changed
+- Auto-named reports from `-OutputDir` (or directory-valued path params) are now named `<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.<ext>` instead of `gowild_<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.<ext>`; the device name is still `REDACTED` when `-Redact` is used.
+
 ## [3.1.0] - 2026-12-14
 
 ### Changed

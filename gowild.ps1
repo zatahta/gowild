@@ -700,7 +700,7 @@ function Resolve-OutputFile {
     $abs = Get-AbsolutePath $Path
     try {
         if (Test-Path -LiteralPath $abs -PathType Container) {
-            return (Join-Path $abs ('gowild_{0}_{1}.{2}' -f $HostTag, $Stamp, $Extension))
+            return (Join-Path $abs ('{0}_{1}.{2}' -f $HostTag, $Stamp, $Extension))
         }
     }
     catch { }
@@ -820,10 +820,10 @@ if (-not [string]::IsNullOrWhiteSpace($OutputDir)) {
     $outAbs = Get-AbsolutePath $OutputDir
     try {
         if (-not (Test-Path -LiteralPath $outAbs)) { New-Item -Path $outAbs -ItemType Directory -Force | Out-Null }
-        if ([string]::IsNullOrWhiteSpace($LogPath)) { $LogPath = Join-Path $outAbs ('gowild_{0}_{1}.log' -f $hostTag, $stamp) }
-        if ([string]::IsNullOrWhiteSpace($JsonPath)) { $JsonPath = Join-Path $outAbs ('gowild_{0}_{1}.json' -f $hostTag, $stamp) }
-        if ([string]::IsNullOrWhiteSpace($HtmlPath)) { $HtmlPath = Join-Path $outAbs ('gowild_{0}_{1}.html' -f $hostTag, $stamp) }
-        if ([string]::IsNullOrWhiteSpace($CsvPath)) { $CsvPath = Join-Path $outAbs ('gowild_{0}_{1}.csv' -f $hostTag, $stamp) }
+        if ([string]::IsNullOrWhiteSpace($LogPath)) { $LogPath = Join-Path $outAbs ('{0}_{1}.log' -f $hostTag, $stamp) }
+        if ([string]::IsNullOrWhiteSpace($JsonPath)) { $JsonPath = Join-Path $outAbs ('{0}_{1}.json' -f $hostTag, $stamp) }
+        if ([string]::IsNullOrWhiteSpace($HtmlPath)) { $HtmlPath = Join-Path $outAbs ('{0}_{1}.html' -f $hostTag, $stamp) }
+        if ([string]::IsNullOrWhiteSpace($CsvPath)) { $CsvPath = Join-Path $outAbs ('{0}_{1}.csv' -f $hostTag, $stamp) }
     }
     catch {
         Write-Host ('[WARN] Could not create output directory "{0}": {1}' -f $outAbs, $_.Exception.Message) -ForegroundColor Yellow

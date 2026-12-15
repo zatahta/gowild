@@ -182,7 +182,7 @@ Example:
 .\gowild.ps1 -Deep -Redact -OutputDir .\out
 ```
 
-produces `out\gowild_<HOST>_<timestamp>.log|.json|.html|.csv`.
+produces `out\<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.log|.json|.html|.csv` (device name = Windows computer name; `REDACTED` when `-Redact` is used).
 
 ---
 
