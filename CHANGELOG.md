@@ -2,6 +2,14 @@
 
 All notable changes to gowild are documented here.
 
+## [3.2.0] - 2026-12-16
+
+### Added
+- Test-only benchmark modes: `-StorageTest` (2 GiB temp file, WriteThrough write + unbuffered read, default `-StorageSize 2G`), `-RamTest` (RAM stats, .NET copy-bandwidth benchmark, pattern/copy integrity check), `-StressTest` (default 30 s all-core CPU stress, early/late throughput stability, optional thermal-zone temp) and `-Benchmark` (all three tests).
+- Built-in C# benchmark helper compiled in memory via Add-Type (no package install needed); RAM/CPU work across Windows PowerShell 5.1 / 7+.
+- Shared score scale (Excellent/Very Good/Good/Average/Below Average/Bad), component scores and overall device score; reference anchors MacBook Air M2 = 57 (Good), Samsung Galaxy S20 5G (Android 16) = 42 (Average).
+- GPU stress intentionally skipped (marked Skipped in reports); README quick-start benchmark lines, options, score scale and hardware-condition suggestions.
+
 ## [Unreleased]
 
 ### Changed

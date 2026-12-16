@@ -143,6 +143,14 @@ param(
     [switch]$SkipSpeedTest,
     [switch]$IopsTest,
 
+    [switch]$StorageTest,
+    [string]$StorageSize = '2G',
+    [switch]$RamTest,
+    [switch]$StressTest,
+    [ValidateRange(5, 600)]
+    [int]$StressSeconds = 30,
+    [switch]$Benchmark,
+
     [switch]$Deep,
     [switch]$Quick,
     [switch]$NoPrompt,
@@ -169,7 +177,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.1.0'
+$script:GowildVersion = '3.2.0'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
@@ -184,6 +192,7 @@ $script:Data = [ordered]@{
     Stage4   = [ordered]@{}
     Extra    = [ordered]@{}
     Summary  = [ordered]@{}
+    Benchmark = [ordered]@{}
 }
 
 $script:UseColor = -not $NoColor
@@ -196,6 +205,22 @@ try {
 }
 catch { }
 
+$script:BenchMode = ($StorageTest.IsPresent -or $RamTest.IsPresent -or $StressTest.IsPresent -or $Benchmark.IsPresent)
+$script:BenchStorageScore = ''
+$script:BenchRamScore = ''
+$script:BenchCpuScore = ''
+$script:BenchOverallScore = ''
+$script:BenchStorageMetric = ''
+$script:BenchRamMetric = ''
+$script:BenchCpuMetric = ''
+
+# Benchmark score scale (shared across gowild / macwild / droidwild)
+$script:StorageScoreFloor = 50
+$script:StorageScoreCap = 50000
+$script:RamScoreFloor = 500
+$script:RamScoreCap = 200000
+$script:CpuScoreFloor = 50000000
+$script:CpuScoreCap = 60000000000
 $script:Run = @{}
 $allSections = @('Stage1', 'Stage2', 'Stage3', 'Stage4', 'Extra', 'Summary')
 $selectedSections = [string[]]$Sections
@@ -204,6 +229,9 @@ foreach ($s in $allSections) { $script:Run[$s] = ($selectedSections -contains $s
 if ($Deep -and -not $Quick) { $script:Run['Extra'] = $true }
 if ($Quick) { $script:Run['Extra'] = $false }
 if ($SkipSpeedTest) { $script:Run['Stage4'] = $false }
+if ($script:BenchMode) {
+    foreach ($s in $allSections) { $script:Run[$s] = $false }
+}
 
 # Invariant formatting keeps logs and exports deterministic across locales.
 $script:OriginalCulture = $null
@@ -719,6 +747,531 @@ function Test-SectionEnabled {
 }
 
 # ==============================================================================
+# Benchmark / test suite (-StorageTest, -RamTest, -StressTest, -Benchmark)
+# ==============================================================================
+function Convert-GowildStorageSizeToMB {
+    param([string]$Value)
+    $v = ([string]$Value).Trim()
+    if ($v -match '^(?i)(\d+)\s*([GM])$') {
+        $num = [int]$Matches[1]
+        if ($Matches[2] -ieq 'G') { $num = $num * 1024 }
+        return $num
+    }
+    if ($v -match '^\d+$') { return [int]$v }
+    throw "Invalid -StorageSize '$Value'. Use 2G, 2048M or 2048."
+}
+
+function Get-GowildScoreFromMetric {
+    param([double]$Metric, [double]$Floor, [double]$Cap)
+    if ($Metric -le 0 -or $Floor -le 0 -or $Cap -le $Floor) { return 0 }
+    $v = 100.0 * [Math]::Log($Metric / $Floor) / [Math]::Log($Cap / $Floor)
+    if ($v -lt 0) { $v = 0 }
+    if ($v -gt 100) { $v = 100 }
+    return [int][Math]::Round($v)
+}
+
+function Get-GowildScoreLabel {
+    param([int]$Score)
+    if ($Score -ge 85) { return 'Excellent' }
+    if ($Score -ge 70) { return 'Very Good' }
+    if ($Score -ge 55) { return 'Good' }
+    if ($Score -ge 40) { return 'Average' }
+    if ($Score -ge 25) { return 'Below Average' }
+    return 'Bad'
+}
+
+function Get-GowildScoreText {
+    param([int]$Score)
+    return ('{0} / 100 ({1})' -f $Score, (Get-GowildScoreLabel $Score))
+}
+
+function Initialize-GowildBenchNative {
+    if ('GowildBenchNative' -as [type]) { return $true }
+    try {
+        $code = @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class GowildBenchNative {
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint FILE_SHARE_READ = 0x00000001;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_NO_BUFFERING = 0x20000000;
+    private const uint FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000;
+    private const uint MEM_COMMIT = 0x1000;
+    private const uint MEM_RESERVE = 0x2000;
+    private const uint MEM_RELEASE = 0x8000;
+    private const uint PAGE_READWRITE = 0x04;
+    private static long _sink = 0;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+        uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadFile(
+        SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead,
+        out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr VirtualAlloc(
+        IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool VirtualFree(
+        IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
+
+    public static long ReadSequentialNoBuffering(string path, int chunkSize) {
+        IntPtr alignedBuf = IntPtr.Zero;
+        try {
+            alignedBuf = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)chunkSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (alignedBuf == IntPtr.Zero) {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            using (SafeFileHandle handle = CreateFile(
+                path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero,
+                OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, IntPtr.Zero)) {
+                if (handle.IsInvalid) {
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                long totalRead = 0;
+                uint bytesRead = 0;
+                bool ok = ReadFile(handle, alignedBuf, (uint)chunkSize, out bytesRead, IntPtr.Zero);
+                while (ok && bytesRead > 0) {
+                    totalRead += bytesRead;
+                    ok = ReadFile(handle, alignedBuf, (uint)chunkSize, out bytesRead, IntPtr.Zero);
+                }
+                if (totalRead == 0 && !ok) {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err != 0) throw new System.ComponentModel.Win32Exception(err);
+                }
+                return totalRead;
+            }
+        }
+        finally {
+            if (alignedBuf != IntPtr.Zero) {
+                VirtualFree(alignedBuf, UIntPtr.Zero, MEM_RELEASE);
+            }
+        }
+    }
+
+    private static double CpuPhase(double seconds, int threads, out long totalOps) {
+        long[] counts = new long[threads];
+        Thread[] workers = new Thread[threads];
+        for (int i = 0; i < threads; i++) {
+            int idx = i;
+            workers[i] = new Thread(delegate() {
+                ulong x = 0x9e3779b97f4a7c15UL * (ulong)(idx + 1);
+                long ops = 0;
+                Stopwatch sw = Stopwatch.StartNew();
+                while (sw.Elapsed.TotalSeconds < seconds) {
+                    for (int j = 0; j < 200000; j++) {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        x += 0x9e3779b97f4a7c15UL;
+                        ops++;
+                    }
+                }
+                counts[idx] = ops;
+                Interlocked.Add(ref _sink, (long)x);
+            });
+            workers[i].IsBackground = true;
+            workers[i].Start();
+        }
+        for (int i = 0; i < threads; i++) workers[i].Join();
+        long sum = 0;
+        for (int i = 0; i < threads; i++) sum += counts[i];
+        totalOps = sum;
+        if (seconds <= 0) seconds = 0.000001;
+        return (double)sum / seconds;
+    }
+
+    public static double[] CpuBench(int totalSeconds) {
+        int threads = Environment.ProcessorCount;
+        if (threads < 1) threads = 1;
+        int half1 = totalSeconds / 2;
+        int half2 = totalSeconds - half1;
+        if (half1 < 1) half1 = 1;
+        if (half2 < 1) half2 = 1;
+        long ops1 = 0;
+        long ops2 = 0;
+        double rate1 = CpuPhase((double)half1, threads, out ops1);
+        double rate2 = CpuPhase((double)half2, threads, out ops2);
+        double total = (double)(ops1 + ops2);
+        double actual = (double)(half1 + half2);
+        double rateTotal = total / actual;
+        double throttle = rate1 > 0 ? (rate2 / rate1 * 100.0) : 0.0;
+        return new double[] { (double)threads, rateTotal, rate1, rate2, throttle, total };
+    }
+
+    public static double[] RamBench(int mb) {
+        if (mb < 16) mb = 16;
+        if (mb > 512) mb = 512;
+        int n = mb * 1024 * 1024;
+        byte[] a = new byte[n];
+        byte[] b = new byte[n];
+        long errors = 0;
+        for (int p = 0; p < 2; p++) {
+            byte pat = p == 0 ? (byte)0xAA : (byte)0x55;
+            for (int i = 0; i < n; i++) a[i] = pat;
+            for (int i = 0; i < n; i++) if (a[i] != pat) errors++;
+        }
+        for (int i = 0; i < n; i++) a[i] = (byte)((i * 31 + 7) & 255);
+        for (int i = 0; i < n; i++) if (a[i] != (byte)((i * 31 + 7) & 255)) errors++;
+        for (int i = 0; i < n; i++) a[i] = (byte)((i * 13 + 17) & 255);
+        Buffer.BlockCopy(a, 0, b, 0, n);
+        int iters = 12;
+        Stopwatch sw = Stopwatch.StartNew();
+        for (int k = 0; k < iters; k++) {
+            Buffer.BlockCopy(a, 0, b, 0, n);
+            int idx = (k * 131071) % n;
+            if (b[idx] != a[idx]) errors++;
+        }
+        sw.Stop();
+        int copyOk = 1;
+        for (int i = 0; i < n; i++) if (a[i] != b[i]) { copyOk = 0; break; }
+        double sec = Math.Max(sw.Elapsed.TotalSeconds, 0.000001);
+        double mbps = ((double)n * (double)iters / 1048576.0) / sec;
+        return new double[] { mbps, (double)errors, (double)copyOk };
+    }
+}
+'@
+        Add-Type -TypeDefinition $code -ErrorAction Stop
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+function Invoke-GowildStorageTest {
+    Write-Banner 'STORAGE SPEED TEST (2 GiB temp file)'
+    $sizeMB = Convert-GowildStorageSizeToMB $StorageSize
+    if ($sizeMB -lt 64 -or $sizeMB -gt 16384) {
+        throw "-StorageSize must be between 64 MiB and 16384 MiB"
+    }
+    $dir = [System.IO.Path]::GetTempPath()
+    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = $env:TEMP }
+    $targetRoot = [System.IO.Path]::GetPathRoot($dir)
+    Write-KV 'Test Size' ('{0} MiB ({1:N1} GiB)' -f $sizeMB, ($sizeMB / 1024.0))
+    Write-KV 'Target Folder' $dir
+    if ([string]::IsNullOrWhiteSpace($targetRoot)) {
+        Write-KV 'Status' 'Skipped: could not resolve target drive'
+        return
+    }
+    $freeBytes = 0
+    try {
+        $di = New-Object System.IO.DriveInfo($targetRoot)
+        if ($di.IsReady) { $freeBytes = [double]$di.AvailableFreeSpace }
+    }
+    catch { $freeBytes = 0 }
+    $needBytes = [double]($sizeMB + 512) * 1MB
+    if ($freeBytes -lt $needBytes) {
+        Write-KV 'Status' ('Skipped: not enough free space (need {0} MiB, have {1:N0} MiB)' -f ($sizeMB + 512), [Math]::Floor($freeBytes / 1MB))
+        $script:BenchStorageScore = ''
+        $script:BenchStorageMetric = ''
+        return
+    }
+
+    $tempFile = Join-Path $dir ('gowild-bench-{0}.bin' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $chunkBytes = 4 * 1024 * 1024
+    $totalBytes = [int64]$sizeMB * 1MB
+    $buffer = New-Object 'byte[]' $chunkBytes
+    $rng = New-Object System.Random(42)
+    $rng.NextBytes($buffer)
+    $writeMBs = $null
+    $readMBs = $null
+    try {
+        $swWrite = [System.Diagnostics.Stopwatch]::StartNew()
+        $fs = $null
+        try {
+            $fs = New-Object System.IO.FileStream(
+                $tempFile,
+                [System.IO.FileMode]::Create,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::None,
+                $chunkBytes,
+                [System.IO.FileOptions]::WriteThrough
+            )
+            [int64]$written = 0
+            while ($written -lt $totalBytes) {
+                $toWrite = [int][Math]::Min([int64]$chunkBytes, ($totalBytes - $written))
+                $fs.Write($buffer, 0, $toWrite)
+                $written += $toWrite
+            }
+            $fs.Flush($true)
+        }
+        finally {
+            if ($fs) { try { $fs.Dispose() } catch { } }
+        }
+        $swWrite.Stop()
+        $writeSec = [Math]::Max($swWrite.Elapsed.TotalSeconds, 0.0001)
+        $writeMBs = ($sizeMB * 1048576.0 / 1000000.0) / $writeSec
+        Write-KV 'Write Speed (Sequential)' ('{0:N0} MB/s  ({1:N2} s, WriteThrough)' -f $writeMBs, $writeSec) -ValueColor 'Green'
+
+        $readBytes = [int64]0
+        $readMode = ''
+        $swRead = [System.Diagnostics.Stopwatch]::StartNew()
+        $directOk = $false
+        try {
+            if ('GowildBenchNative' -as [type]) {
+                $readBytes = [int64][GowildBenchNative]::ReadSequentialNoBuffering($tempFile, $chunkBytes)
+                if ($readBytes -gt 0) { $directOk = $true; $readMode = 'unbuffered FILE_FLAG_NO_BUFFERING' }
+            }
+        }
+        catch { $directOk = $false }
+        if (-not $directOk) {
+            $readBytes = 0
+            $fsRead = $null
+            try {
+                $fsRead = New-Object System.IO.FileStream(
+                    $tempFile,
+                    [System.IO.FileMode]::Open,
+                    [System.IO.FileAccess]::Read,
+                    [System.IO.FileShare]::Read,
+                    $chunkBytes,
+                    [System.IO.FileOptions]::SequentialScan
+                )
+                $r = $fsRead.Read($buffer, 0, $chunkBytes)
+                while ($r -gt 0) {
+                    $readBytes += $r
+                    $r = $fsRead.Read($buffer, 0, $chunkBytes)
+                }
+            }
+            finally {
+                if ($fsRead) { try { $fsRead.Dispose() } catch { } }
+            }
+            $readMode = 'buffered fallback'
+        }
+        $swRead.Stop()
+        $readSec = [Math]::Max($swRead.Elapsed.TotalSeconds, 0.0001)
+        if ($readBytes -gt 0) {
+            $readMBs = ($readBytes / 1000000.0) / $readSec
+            Write-KV 'Read Speed (Sequential)' ('{0:N0} MB/s  ({1:N2} s, {2})' -f $readMBs, $readSec, $readMode) -ValueColor 'Green'
+        }
+        else {
+            Write-KV 'Read Speed (Sequential)' 'Failed (read returned 0 bytes)' -ValueColor 'Yellow'
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tempFile) { try { Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue } catch { } }
+    }
+
+    if ($null -ne $writeMBs -and $null -ne $readMBs -and $writeMBs -gt 0 -and $readMBs -gt 0) {
+        $metric = [Math]::Sqrt($writeMBs * $readMBs)
+        $score = Get-GowildScoreFromMetric $metric $script:StorageScoreFloor $script:StorageScoreCap
+        $script:BenchStorageMetric = [string][Math]::Round($metric, 0)
+        $script:BenchStorageScore = [string]$score
+        Write-KV 'Storage Metric' ('{0:N0} MB/s (geometric mean of read/write)' -f $metric)
+        Write-KV 'Storage Score' (Get-GowildScoreText $score) -ValueColor 'Green'
+    }
+    else {
+        Write-KV 'Storage Score' 'N/A (write or read pass failed)' -ValueColor 'Yellow'
+        $script:BenchStorageScore = ''
+        $script:BenchStorageMetric = ''
+    }
+    Write-Note "Temporary file was created in the system temp folder and deleted after the test."
+    Write-Note "SSD SLC/cache bursts can make short writes look faster; use -Deep for SMART/wear details."
+}
+
+function Invoke-GowildRamTest {
+    Write-Banner 'RAM TEST'
+    $memTotal = 'N/A'
+    $memAvail = 'N/A'
+    $swapText = 'N/A'
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        if ($os) {
+            $totalKB = [double]$os.TotalVisibleMemorySize
+            $freeKB = [double]$os.FreePhysicalMemory
+            $memTotal = '{0:N1} GB ({1:N0} bytes)' -f ($totalKB / 1048576.0), ($totalKB * 1024)
+            $memAvail = '{0:N1} GB ({1:N0}%)' -f ($freeKB / 1048576.0), ($freeKB / $totalKB * 100)
+        }
+    }
+    catch { }
+    try {
+        $pf = @(Get-CimInstance -ClassName Win32_PageFileUsage -ErrorAction Stop)
+        if ($pf.Count -gt 0) {
+            $pfParts = @($pf | ForEach-Object { '{0}: {1:N0} MB used / {2:N0} MB allocated' -f $_.Name, [double]$_.CurrentUsage, [double]$_.AllocatedBaseSize })
+            $swapText = $pfParts -join '; '
+        }
+        else { $swapText = 'No page file reported' }
+    }
+    catch { $swapText = 'N/A' }
+
+    Write-KV 'Total RAM' $memTotal
+    Write-KV 'Memory Available' $memAvail
+    Write-KV 'Page File / Swap' $swapText
+
+    $nativeOk = Initialize-GowildBenchNative
+    if ($nativeOk) {
+        try {
+            $res = [GowildBenchNative]::RamBench(128)
+            $ramMbps = [double]$res[0]
+            $ramErrors = [int]$res[1]
+            $copyOk = [int]$res[2]
+            $score = Get-GowildScoreFromMetric $ramMbps $script:RamScoreFloor $script:RamScoreCap
+            $script:BenchRamMetric = [string][Math]::Round($ramMbps, 0)
+            $script:BenchRamScore = [string]$score
+            Write-KV 'Memory Copy Bandwidth' ('{0:N0} MB/s (128 MiB buffer, 12 passes)' -f $ramMbps)
+            if ($ramErrors -eq 0 -and $copyOk -eq 1) {
+                Write-KV 'Integrity Pattern Check' 'PASS (0 pattern/copy errors in 128 MiB buffer)' -ValueColor 'Green'
+            }
+            else {
+                Write-KV 'Integrity Pattern Check' ('FAIL (pattern errors: {0}, copy verify: {1})' -f $ramErrors, $copyOk) -ValueColor 'Red'
+            }
+            Write-KV 'RAM Metric' ('{0:N0} MB/s (copy bandwidth)' -f $ramMbps)
+            Write-KV 'RAM Score' (Get-GowildScoreText $score) -ValueColor 'Green'
+        }
+        catch {
+            Write-KV 'Memory Copy Bandwidth' ('Failed: {0}' -f $_.Exception.Message)
+            $script:BenchRamScore = ''
+            $script:BenchRamMetric = ''
+        }
+    }
+    else {
+        Write-KV 'Memory Copy Bandwidth' 'Skipped (built-in benchmark helper could not be initialized)'
+        $script:BenchRamScore = ''
+        $script:BenchRamMetric = ''
+    }
+    Write-Note "This is a bandwidth and light pattern test, not an overnight memtest; use MemTest86 for exhaustive RAM fault testing."
+}
+
+function Invoke-GowildCpuStressTest {
+    Write-Banner 'CPU STRESS TEST'
+    if (-not (Initialize-GowildBenchNative)) {
+        Write-KV 'Status' 'Skipped (built-in benchmark helper could not be initialized)'
+        $script:BenchCpuScore = ''
+        $script:BenchCpuMetric = ''
+        return
+    }
+    $p = 0
+    $tempBefore = 'N/A'
+    try {
+        $prev = @(Get-CimInstance -Namespace 'root/wmi' -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)
+        if ($prev.Count -gt 0) {
+            $p = ($prev | ForEach-Object { [double]$_.CurrentTemperature } | Measure-Object -Maximum).Maximum
+            $tempBefore = ('{0:N1} C' -f (($p / 10.0) - 273.15))
+        }
+    }
+    catch { $tempBefore = 'N/A' }
+
+    $res = [GowildBenchNative]::CpuBench($StressSeconds)
+    $cores = [int]$res[0]
+    $rateTotal = [double]$res[1]
+    $rate1 = [double]$res[2]
+    $rate2 = [double]$res[3]
+    $throttle = [double]$res[4]
+    $totalOps = [double]$res[5]
+
+    $tempAfter = 'N/A'
+    try {
+        $post = @(Get-CimInstance -Namespace 'root/wmi' -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)
+        if ($post.Count -gt 0) {
+            $p2 = ($post | ForEach-Object { [double]$_.CurrentTemperature } | Measure-Object -Maximum).Maximum
+            $tempAfter = ('{0:N1} C' -f (($p2 / 10.0) - 273.15))
+        }
+    }
+    catch { $tempAfter = 'N/A' }
+
+    Write-KV 'CPU Cores Used' ([string]$cores)
+    Write-KV 'Stress Duration' ('{0} s (two equal phases)' -f $StressSeconds)
+    Write-KV 'Workload' '64-bit integer mix loop on all available cores'
+    if ($rateTotal -gt 0) {
+        Write-KV 'Throughput' ('{0:N2} billion ops/s ({1:N0} ops/s)' -f ($rateTotal / 1000000000.0), $rateTotal)
+        Write-KV 'Phase 1 / Phase 2' ('{0:N2} / {1:N2} billion ops/s' -f ($rate1 / 1000000000.0), ($rate2 / 1000000000.0))
+        $stable = 'Stable'
+        if ($throttle -lt 80) { $stable = ('Throttled (late/early throughput {0:N1}%)' -f $throttle) }
+        elseif ($throttle -lt 90) { $stable = ('Slight drop (late/early throughput {0:N1}%)' -f $throttle) }
+        else { $stable = ('Stable (late/early throughput {0:N1}%)' -f $throttle) }
+        Write-KV 'Thermal Stability' $stable
+        Write-KV 'Total Work' ('{0:N0} iterations' -f $totalOps)
+        if ($tempBefore -ne 'N/A' -or $tempAfter -ne 'N/A') {
+            Write-KV 'Thermal Zone Temp Before/After' ('{0} -> {1}' -f $tempBefore, $tempAfter)
+        }
+        $score = Get-GowildScoreFromMetric $rateTotal $script:CpuScoreFloor $script:CpuScoreCap
+        $script:BenchCpuMetric = [string][Math]::Round($rateTotal, 0)
+        $script:BenchCpuScore = [string]$score
+        Write-KV 'CPU Metric' ('{0:N0} ops/s (all-core)' -f $rateTotal)
+        Write-KV 'CPU Score' (Get-GowildScoreText $score) -ValueColor 'Green'
+    }
+    else {
+        Write-KV 'CPU Score' 'N/A (benchmark failed)' -ValueColor 'Yellow'
+        $script:BenchCpuScore = ''
+        $script:BenchCpuMetric = ''
+    }
+    Write-KV 'GPU Stress Test' 'Skipped (not included; no app/tool install required)'
+    Write-Note ('CPU stress runs all cores for {0} s and compares late vs early throughput to detect throttling.' -f $StressSeconds)
+}
+
+function Invoke-GowildBenchmarkSuite {
+    $doStorage = $Benchmark.IsPresent -or $StorageTest.IsPresent
+    $doRam = $Benchmark.IsPresent -or $RamTest.IsPresent
+    $doCpu = $Benchmark.IsPresent -or $StressTest.IsPresent
+    if ($doStorage) { Invoke-GowildStorageTest }
+    if ($doRam) { Invoke-GowildRamTest }
+    if ($doCpu) { Invoke-GowildCpuStressTest }
+
+    Write-Banner 'BENCHMARK SCORECARD'
+    $allOk = ($script:BenchStorageScore -ne '' -and $script:BenchRamScore -ne '' -and $script:BenchCpuScore -ne '')
+    if ($script:BenchStorageScore -ne '') { Write-KV 'Storage Score' (Get-GowildScoreText ([int]$script:BenchStorageScore)) }
+    else { Write-KV 'Storage Score' 'Not run' }
+    if ($script:BenchRamScore -ne '') { Write-KV 'RAM Score' (Get-GowildScoreText ([int]$script:BenchRamScore)) }
+    else { Write-KV 'RAM Score' 'Not run' }
+    if ($script:BenchCpuScore -ne '') { Write-KV 'CPU Score' (Get-GowildScoreText ([int]$script:BenchCpuScore)) }
+    else { Write-KV 'CPU Score' 'Not run' }
+
+    if ($allOk) {
+        $overall = [int][Math]::Round(0.40 * [double]$script:BenchStorageScore + 0.25 * [double]$script:BenchRamScore + 0.35 * [double]$script:BenchCpuScore)
+        if ($overall -lt 0) { $overall = 0 }
+        if ($overall -gt 100) { $overall = 100 }
+        $script:BenchOverallScore = [string]$overall
+        $verdict = '{0} ({1}/100)' -f (Get-GowildScoreLabel $overall), $overall
+        Write-KV 'Overall Device Score' (Get-GowildScoreText $overall) -ValueColor 'Green'
+    }
+    else {
+        $single = ''
+        if ($script:BenchStorageScore -ne '') { $single = $script:BenchStorageScore }
+        elseif ($script:BenchRamScore -ne '') { $single = $script:BenchRamScore }
+        elseif ($script:BenchCpuScore -ne '') { $single = $script:BenchCpuScore }
+        if ($single -ne '') { $verdict = '{0} ({1}/100 test score)' -f (Get-GowildScoreLabel ([int]$single)), $single }
+        else { $verdict = 'Tests Skipped' }
+        Write-KV 'Overall Device Score' 'Not calculated (run -Benchmark to run all three tests)'
+    }
+    Write-KV 'GPU Stress Test' 'Skipped (not included; no app/tool install required)'
+    Write-KV 'Score Scale' '85-100 Excellent | 70-84 Very Good | 55-69 Good | 40-54 Average | 25-39 Below Average | 0-24 Bad'
+    Write-KV 'Reference Scores' 'MacBook Air M2 (8 GB): 57 (Good) | Samsung Galaxy S20 5G (Android 16): 42 (Average)'
+    Write-Note 'The score is a relative index calibrated against the reference devices; compare devices using the same flags/tool.'
+    Write-Note 'Additional checks that help: gowild -Deep for SMART, RAM slots/speed, battery and event logs; benchmark while charging to spot throttling.'
+
+    $script:Data.Benchmark = [ordered]@{
+        StorageScore  = $script:BenchStorageScore
+        StorageMetric = $script:BenchStorageMetric
+        RamScore      = $script:BenchRamScore
+        RamMetric     = $script:BenchRamMetric
+        CpuScore      = $script:BenchCpuScore
+        CpuMetric     = $script:BenchCpuMetric
+        OverallScore  = $script:BenchOverallScore
+        ScoreScale    = '85-100 Excellent | 70-84 Very Good | 55-69 Good | 40-54 Average | 25-39 Below Average | 0-24 Bad'
+        ReferenceScores = 'MacBook Air M2 (8 GB): 57 (Good) | Samsung Galaxy S20 5G (Android 16): 42 (Average)'
+    }
+    $script:Data.Summary = [ordered]@{
+        Verdict       = $verdict
+        CriticalCount = 0
+        WarningCount  = 0
+        InfoCount     = 0
+        Findings      = @()
+    }
+}
+
+# ==============================================================================
 # Pre-flight: OS, elevation, outputs
 # ==============================================================================
 if ($ListSections) {
@@ -892,6 +1445,10 @@ try {
 catch { }
 
 try {
+
+if ($script:BenchMode) {
+    Invoke-GowildBenchmarkSuite
+}
 
 # ==============================================================================
 # STAGE 1: Device, OS, firmware, provisioning, updates and security posture
