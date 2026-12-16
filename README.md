@@ -25,7 +25,7 @@ gowild -Deep           # full deep audit (non-redacted, real identifiers)
 gowild -Deep -Redact   # plus software/services/drivers/SMART, identifiers masked
 gowild -OutputDir C:\Reports             # non-redacted reports (.log/.json/.html/.csv)
 gowild -Redact -OutputDir C:\Reports     # redacted reports (identifiers masked)
-gowild -StorageTest    # 2 GiB temp-file storage speed test + score
+gowild -StorageTest    # auto-sized storage speed test + score
 gowild -RamTest        # RAM bandwidth + integrity pattern test + score
 gowild -StressTest     # 30s all-core CPU stress test + score
 gowild -Benchmark      # storage + RAM + CPU tests + overall device score
@@ -76,6 +76,12 @@ Benchmark flags run only the requested tests (not the full audit); reports can s
 | 0-24 | Bad |
 
 **Reference scores:** MacBook Air M2 (8 GB, macOS 27.2.1): **57 (Good)** · Samsung Galaxy S20 5G (Android 16): **42 (Average)**. Scores are a relative performance index calibrated against those reference devices; compare devices using the same flags/tool.
+
+### Automatic storage test size & drive details
+
+`-StorageTest` (and the storage test in `-Benchmark`) detects storage type for the target drive and picks temp-file size automatically: HDD 256 MiB (under 500 MB), eMMC 1024 MiB (1 GiB), UFS 3072 MiB (3 GiB), NVMe 5120 MiB (5 GiB). For any other/unknown type a 64 MiB write probe picks 256/1024/3072/5120 MiB by speed (< 80 / < 250 / < 700 / ≥ 700 MB/s). Temporary test and probe files are deleted after testing; `-StorageSize` remains an optional override.
+
+Drive detail reporting now lists **Drive Type, Drive Model, Drive Serial, NAND Maker (when exposed; usually `N/A` on Windows), Drive Controller, Vendor and Firmware** in both the Storage Drives inventory (Stage 2) and the Storage Speed Test output. Serial numbers still honor `-Redact`.
 
 Other useful checks: `gowild -Deep` (SMART/wear, RAM slots/speed, battery health, event logs) and run benchmarks while charging to spot thermal throttling.
 
@@ -154,8 +160,8 @@ Start from an elevated shell: `-Elevate` needs a script file on disk. In-memory 
 | `-HtmlPath` | string | — | Self-contained HTML report |
 | `-CsvPath` | string | — | Flat CSV of every collected value |
 | `-OutputDir` | string | — | Generates auto-named `.log`, `.json`, `.html`, `.csv` here |
-| `-StorageTest` | switch | off | Test-only mode: 2 GiB temp-file storage speed test (write WriteThrough + read unbuffered) with score |
-| `-StorageSize` | string | `2G` | Storage test size (`2G`, `2048M` or `2048`; 64-16384 MiB) |
+| `-StorageTest` | switch | off | Test-only mode: auto-sized temp-file storage speed test (write WriteThrough + read unbuffered) with score |
+| `-StorageSize` | string | auto | Optional storage test size override (`2G`, `2048M` or `2048`; 64-16384 MiB). Default auto by storage type |
 | `-RamTest` | switch | off | Test-only mode: RAM stats + copy bandwidth + pattern integrity check with score |
 | `-StressTest` | switch | off | Test-only mode: all-core CPU stress test with stability check and score |
 | `-StressSeconds` | int | `30` | CPU stress duration in seconds (5-600) |

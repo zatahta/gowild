@@ -144,7 +144,7 @@ param(
     [switch]$IopsTest,
 
     [switch]$StorageTest,
-    [string]$StorageSize = '2G',
+    [string]$StorageSize = '',
     [switch]$RamTest,
     [switch]$StressTest,
     [ValidateRange(5, 600)]
@@ -749,6 +749,200 @@ function Test-SectionEnabled {
 # ==============================================================================
 # Benchmark / test suite (-StorageTest, -RamTest, -StressTest, -Benchmark)
 # ==============================================================================
+function Get-GowildStorageTypeLabel {
+    param([string]$Type)
+    switch ($Type) {
+        'hdd' { return 'HDD (hard disk drive)' }
+        'emmc' { return 'eMMC (embedded flash)' }
+        'ufs' { return 'UFS (Universal Flash Storage)' }
+        'nvme' { return 'NVMe SSD' }
+        default { return "Other/unknown ($(if ($Type) { $Type } else { 'unknown' }))" }
+    }
+}
+
+function Resolve-GowildStorageType {
+    param([string]$BusType, [string]$MediaType, [object]$SpindleSpeed, [string]$Model)
+    $bus = ([string]$BusType).ToLowerInvariant()
+    $media = ([string]$MediaType).ToLowerInvariant()
+    $modelL = ([string]$Model).ToLowerInvariant()
+    $sp = 0
+    try { if ($null -ne $SpindleSpeed) { $sp = [int]$SpindleSpeed } } catch { $sp = 0 }
+    if ($media -match 'hdd' -or $modelL -match 'hdd' -or $sp -gt 0) { return 'hdd' }
+    if ($bus -match 'nvme') { return 'nvme' }
+    if ($bus -match 'ufs') { return 'ufs' }
+    if ($bus -match 'mmc' -or $bus -match 'emmc' -or $media -match 'emmc') { return 'emmc' }
+    return 'other'
+}
+
+function Get-GowildControllerName {
+    param([string]$PnpDeviceId, [string]$BusType)
+    $bus = ([string]$BusType).ToLowerInvariant()
+    $fallback = 'Storage controller (not exposed)'
+    if ($bus -match 'nvme') { $fallback = 'NVMe controller' }
+    elseif ($bus -match 'sata') { $fallback = 'SATA/AHCI controller' }
+    elseif ($bus -match 'mmc') { $fallback = 'MMC/eMMC controller' }
+    elseif ($bus -match 'ufs') { $fallback = 'UFS controller' }
+    elseif ($bus -match 'usb') { $fallback = 'USB storage controller' }
+    if ($PnpDeviceId) {
+        try {
+            $p = Get-PnpDeviceProperty -InstanceId $PnpDeviceId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction Stop
+            $parentId = [string]$p.Data
+            if ($parentId) {
+                $dev = Get-PnpDevice -InstanceId $parentId -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($dev -and $dev.FriendlyName) { return [string]$dev.FriendlyName }
+            }
+        }
+        catch { }
+    }
+    return $fallback
+}
+
+function Get-GowildDriveDetailsForPath {
+    param([string]$Path)
+    $res = [ordered]@{
+        Type       = 'other'
+        Model      = 'N/A'
+        Serial     = 'N/A'
+        Nand       = 'N/A (not exposed by Windows)'
+        Controller = 'N/A'
+        Vendor     = 'N/A'
+        Firmware   = 'N/A'
+        BusType    = 'N/A'
+        MediaType  = 'N/A'
+    }
+    try {
+        if (-not $Path) { return [PSCustomObject]$res }
+        $root = [System.IO.Path]::GetPathRoot($Path)
+        if ([string]::IsNullOrWhiteSpace($root)) { return [PSCustomObject]$res }
+        $letter = $root.TrimEnd('\').TrimEnd(':')
+        $diskNumber = $null
+        try {
+            $part = Get-Partition -DriveLetter $letter -ErrorAction Stop | Select-Object -First 1
+            if ($part) { $diskNumber = Get-Prop $part 'DiskNumber' $null }
+        }
+        catch { }
+        $pd = $null; $cd = $null; $wd = $null
+        if ($null -ne $diskNumber) {
+            try { $pd = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { [string](Get-Prop $_ 'DeviceId' '') -eq [string]$diskNumber } | Select-Object -First 1 } catch { }
+            try { $cd = Get-Disk -Number $diskNumber -ErrorAction SilentlyContinue } catch { }
+            try { $wd = Get-CimInstance -ClassName Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { [string]$_.Index -eq [string]$diskNumber } | Select-Object -First 1 } catch { }
+        }
+        $busType = ''
+        if ($pd) { $busType = [string](Get-Prop $pd 'BusType' '') }
+        if (-not $busType -and $cd) { $busType = [string](Get-Prop $cd 'BusType' '') }
+        if (-not $busType -and $wd) { $busType = [string](Get-Prop $wd 'InterfaceType' '') }
+        $mediaType = ''
+        if ($pd) { $mediaType = [string](Get-Prop $pd 'MediaType' '') }
+        if (-not $mediaType -and $wd) { $mediaType = [string](Get-Prop $wd 'MediaType' '') }
+        $spindle = 0
+        if ($pd) { try { $spindle = [int](Get-Prop $pd 'SpindleSpeed' 0) } catch { $spindle = 0 } }
+        $model = ''
+        if ($pd) { $model = [string](Get-Prop $pd 'Model' '') }
+        if (-not $model -and $pd) { $model = [string](Get-Prop $pd 'FriendlyName' '') }
+        if (-not $model -and $cd) { $model = [string](Get-Prop $cd 'Model' '') }
+        if (-not $model -and $cd) { $model = [string](Get-Prop $cd 'FriendlyName' '') }
+        if (-not $model -and $wd) { $model = [string](Get-Prop $wd 'Model' '') }
+        $serial = ''
+        if ($pd) { $serial = [string](Get-Prop $pd 'SerialNumber' '') }
+        if (-not $serial -and $cd) { $serial = [string](Get-Prop $cd 'SerialNumber' '') }
+        if (-not $serial -and $wd) { $serial = [string](Get-Prop $wd 'SerialNumber' '') }
+        $fw = ''
+        if ($pd) { $fw = [string](Get-Prop $pd 'FirmwareVersion' '') }
+        if (-not $fw -and $cd) { $fw = [string](Get-Prop $cd 'FirmwareVersion' '') }
+        if (-not $fw -and $wd) { $fw = [string](Get-Prop $wd 'FirmwareRevision' '') }
+        $vendor = ''
+        if ($pd) { $vendor = [string](Get-Prop $pd 'Manufacturer' '') }
+        $pnp = ''
+        if ($wd) { $pnp = [string](Get-Prop $wd 'PNPDeviceID' '') }
+        $type = Resolve-GowildStorageType -BusType $busType -MediaType $mediaType -SpindleSpeed $spindle -Model $model
+        $ctrl = Get-GowildControllerName -PnpDeviceId $pnp -BusType $busType
+        $res.Type = $type
+        $res.BusType = if ($busType) { $busType } else { 'N/A' }
+        $res.MediaType = if ($mediaType) { $mediaType } else { 'N/A' }
+        $res.Model = if ($model) { Format-Text $model 'N/A' } else { 'N/A' }
+        $res.Serial = if ($serial) { Format-Text $serial 'N/A' } else { 'N/A' }
+        $res.Firmware = if ($fw) { Format-Text $fw 'N/A' } else { 'N/A' }
+        $res.Vendor = if ($vendor) { Format-Text $vendor 'N/A' } else { 'N/A' }
+        $res.Controller = $ctrl
+    }
+    catch { }
+    return [PSCustomObject]$res
+}
+
+function Invoke-GowildOtherStorageProbe {
+    param([string]$Dir)
+    $probeFile = Join-Path $Dir ('gowild-size-probe-{0}.bin' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $chunk = New-Object 'byte[]' (4 * 1024 * 1024)
+    $written = [int64]0
+    $total = [int64]64 * 1MB
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $fs = $null
+        try {
+            $fs = New-Object System.IO.FileStream(
+                $probeFile,
+                [System.IO.FileMode]::Create,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::None,
+                $chunk.Length,
+                [System.IO.FileOptions]::WriteThrough
+            )
+            while ($written -lt $total) {
+                $toWrite = [int][Math]::Min([int64]$chunk.Length, ($total - $written))
+                $fs.Write($chunk, 0, $toWrite)
+                $written += $toWrite
+            }
+            $fs.Flush($true)
+        }
+        finally {
+            if ($fs) { try { $fs.Dispose() } catch { } }
+        }
+        $sw.Stop()
+    }
+    catch {
+        $sw.Stop()
+    }
+    finally {
+        if (Test-Path -LiteralPath $probeFile) { try { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue } catch { } }
+    }
+    $sec = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
+    $mbs = [Math]::Round((64.0 * 1048576.0 / 1000000.0) / $sec)
+    return [PSCustomObject]@{ MBs = $mbs; Seconds = $sec }
+}
+
+function Resolve-GowildStorageTestSize {
+    param([string]$Type, [string]$Dir, [string]$Override)
+    $ov = ([string]$Override).Trim()
+    if ($ov -and $ov -ine 'auto') {
+        $mb = Convert-GowildStorageSizeToMB $ov
+        if ($mb -lt 64 -or $mb -gt 16384) {
+            throw "-StorageSize must be between 64 MiB and 16384 MiB"
+        }
+        return [PSCustomObject]@{ SizeMB = $mb; Rule = "manual override (-StorageSize $mb MiB)"; Probe = '' }
+    }
+    $norm = if ($Type) { ([string]$Type).ToLowerInvariant() } else { 'other' }
+    $defaults = @{ hdd = 256; emmc = 1024; ufs = 3072; nvme = 5120 }
+    if ($defaults.ContainsKey($norm)) {
+        $dmb = [int]$defaults[$norm]
+        return [PSCustomObject]@{ SizeMB = $dmb; Rule = "auto by storage type: $(Get-GowildStorageTypeLabel $norm) -> $dmb MiB"; Probe = '' }
+    }
+    $probe = Invoke-GowildOtherStorageProbe -Dir $Dir
+    $pm = [int]$probe.MBs
+    $chosen = 1024
+    if ($pm -gt 0) {
+        if ($pm -lt 80) { $chosen = 256 }
+        elseif ($pm -lt 250) { $chosen = 1024 }
+        elseif ($pm -lt 700) { $chosen = 3072 }
+        else { $chosen = 5120 }
+        return [PSCustomObject]@{
+            SizeMB = $chosen
+            Rule   = "auto by probe (other storage): write probe $pm MB/s -> $chosen MiB (fast storage gets a larger file)"
+            Probe  = "$pm MB/s write probe; probe file deleted"
+        }
+    }
+    return [PSCustomObject]@{ SizeMB = $chosen; Rule = "auto fallback (other storage): probe failed -> $chosen MiB"; Probe = 'probe failed' }
+}
+
 function Convert-GowildStorageSizeToMB {
     param([string]$Value)
     $v = ([string]$Value).Trim()
@@ -952,20 +1146,28 @@ public static class GowildBenchNative {
 }
 
 function Invoke-GowildStorageTest {
-    Write-Banner 'STORAGE SPEED TEST (2 GiB temp file)'
-    $sizeMB = Convert-GowildStorageSizeToMB $StorageSize
-    if ($sizeMB -lt 64 -or $sizeMB -gt 16384) {
-        throw "-StorageSize must be between 64 MiB and 16384 MiB"
-    }
+    Write-Banner 'STORAGE SPEED TEST (auto-sized temp file)'
     $dir = [System.IO.Path]::GetTempPath()
     if ([string]::IsNullOrWhiteSpace($dir)) { $dir = $env:TEMP }
     $targetRoot = [System.IO.Path]::GetPathRoot($dir)
-    Write-KV 'Test Size' ('{0} MiB ({1:N1} GiB)' -f $sizeMB, ($sizeMB / 1024.0))
-    Write-KV 'Target Folder' $dir
     if ([string]::IsNullOrWhiteSpace($targetRoot)) {
         Write-KV 'Status' 'Skipped: could not resolve target drive'
         return
     }
+    $drive = Get-GowildDriveDetailsForPath -Path $dir
+    $sizeRes = Resolve-GowildStorageTestSize -Type $drive.Type -Dir $dir -Override $StorageSize
+    $sizeMB = [int]$sizeRes.SizeMB
+    Write-KV 'Storage Type' (Get-GowildStorageTypeLabel $drive.Type)
+    Write-KV 'Drive Model' $drive.Model
+    Write-KV 'Drive Serial' (Protect-Value -Value $drive.Serial -Kind 'Serial')
+    Write-KV 'NAND Maker' $drive.Nand
+    Write-KV 'Drive Controller' $drive.Controller
+    if ($drive.Vendor -and $drive.Vendor -ne 'N/A') { Write-KV 'Drive Vendor' $drive.Vendor }
+    if ($drive.Firmware -and $drive.Firmware -ne 'N/A') { Write-KV 'Drive Firmware' $drive.Firmware }
+    Write-KV 'Test Size' ('{0} MiB ({1:N1} GiB)' -f $sizeMB, ($sizeMB / 1024.0))
+    Write-KV 'Size Rule' $sizeRes.Rule
+    if ($sizeRes.Probe) { Write-KV 'Size Probe' $sizeRes.Probe }
+    Write-KV 'Target Folder' $dir
     $freeBytes = 0
     try {
         $di = New-Object System.IO.DriveInfo($targetRoot)
@@ -2219,6 +2421,13 @@ if (Test-SectionEnabled 'Stage2') {
                 $ser = Protect-Value -Value (Format-Text (Get-Prop $wd 'SerialNumber') 'Not Exposed by Controller') -Kind 'Serial'
                 Write-Line ('  [Disk #{0}] {1}' -f (Get-Prop $wd 'Index' '?'), (Format-Text (Get-Prop $wd 'Model'))) -Color Cyan
                 Write-KV 'Interface / Media' ('{0} | {1}' -f (Get-Prop $wd 'InterfaceType' 'N/A'), (Get-Prop $wd 'MediaType' 'N/A'))
+                $wdType = Resolve-GowildStorageType -BusType (Get-Prop $wd 'InterfaceType' '') -MediaType (Get-Prop $wd 'MediaType' '') -SpindleSpeed 0 -Model (Get-Prop $wd 'Model' '')
+                $wdCtrl = Get-GowildControllerName -PnpDeviceId (Get-Prop $wd 'PNPDeviceID' '') -BusType (Get-Prop $wd 'InterfaceType' '')
+                Write-KV 'Drive Type' (Get-GowildStorageTypeLabel $wdType)
+                Write-KV 'Drive Model' (Format-Text (Get-Prop $wd 'Model'))
+                Write-KV 'Drive Serial' $ser
+                Write-KV 'NAND Maker' 'N/A (not exposed by Windows)'
+                Write-KV 'Drive Controller' $wdCtrl
                 Write-KV 'Serial Number' $ser
                 Write-KV 'Firmware Version' (Format-Text (Get-Prop $wd 'FirmwareRevision'))
                 Write-KV 'Total Capacity' (Format-ByteSize (Get-Prop $wd 'Size' 0))
@@ -2308,9 +2517,22 @@ if (Test-SectionEnabled 'Stage2') {
             $partStyle = 'N/A'
             if ($diskObj) { $partStyle = [string](Get-Prop $diskObj 'PartitionStyle' 'N/A') }
 
+            $pdMedia = [string](Get-Prop $pd 'MediaType' '')
+            $pdSpindle = 0
+            try { $pdSpindle = [int](Get-Prop $pd 'SpindleSpeed' 0) } catch { $pdSpindle = 0 }
+            $pdModel = [string](Get-Prop $pd 'Model' '')
+            if (-not $pdModel) { $pdModel = $diskName }
+            $pdType = Resolve-GowildStorageType -BusType $busType -MediaType $pdMedia -SpindleSpeed $pdSpindle -Model $pdModel
+            $pdCtrl = Get-GowildControllerName -PnpDeviceId (Get-Prop $wmiObj 'PNPDeviceID' '') -BusType $busType
+            $pdSer = Protect-Value -Value (Format-Text (Get-Prop $pd 'SerialNumber') 'Not Exposed by Controller') -Kind 'Serial'
             Write-Line ('  [Disk #{0}] {1}' -f (Get-Prop $pd 'DeviceId' '?'), $diskName) -Color Cyan
             Write-KV 'Manufacturer / Bus / Media' ('{0} | {1} | {2}' -f (Format-Text (Get-Prop $pd 'Manufacturer')), $busType, (Get-Prop $pd 'MediaType' 'N/A'))
-            Write-KV 'Serial Number' (Protect-Value -Value (Format-Text (Get-Prop $pd 'SerialNumber') 'Not Exposed by Controller') -Kind 'Serial')
+            Write-KV 'Drive Type' (Get-GowildStorageTypeLabel $pdType)
+            Write-KV 'Drive Model' (Format-Text $pdModel)
+            Write-KV 'Drive Serial' $pdSer
+            Write-KV 'NAND Maker' 'N/A (not exposed by Windows)'
+            Write-KV 'Drive Controller' $pdCtrl
+            Write-KV 'Serial Number' $pdSer
             Write-KV 'Firmware Version' (Format-Text (Get-Prop $pd 'FirmwareVersion'))
             Write-KV 'Total Capacity / Partition Style' ('{0} | {1}' -f (Format-ByteSize (Get-Prop $pd 'Size' $null)), $partStyle)
             Write-KV 'Health / Operational Status' ('{0} / {1}' -f $health, $opText) -ValueColor $healthColor
@@ -2324,7 +2546,11 @@ if (Test-SectionEnabled 'Stage2') {
                     Manufacturer = Format-Text (Get-Prop $pd 'Manufacturer')
                     BusType      = $busType
                     MediaType    = [string](Get-Prop $pd 'MediaType' 'N/A')
-                    SerialNumber = Protect-Value -Value (Format-Text (Get-Prop $pd 'SerialNumber') 'Not Exposed by Controller') -Kind 'Serial'
+                    DriveType    = $pdType
+                    DriveModel   = Format-Text $pdModel
+                    NandMaker    = 'N/A (not exposed by Windows)'
+                    Controller   = $pdCtrl
+                    SerialNumber = $pdSer
                     Firmware     = Format-Text (Get-Prop $pd 'FirmwareVersion')
                     SizeBytes    = Get-Prop $pd 'Size' 0
                     HealthStatus = $health
