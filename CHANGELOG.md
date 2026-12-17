@@ -12,6 +12,10 @@ All notable changes to gowild are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- Installed `gowild` command now works under Windows PowerShell's default `Restricted` execution policy: the installer places the script as `gowild-core.ps1` (so typing `gowild` resolves to `gowild.cmd`, which launches PowerShell with `-ExecutionPolicy Bypass` instead of selecting `gowild.ps1` directly). Old `gowild.ps1`/`gowild.ps1.cmd` are removed on reinstall.
+- One-line installer avoids `iex` (downloads `install.ps1` to a temp file and runs it with `-ExecutionPolicy Bypass`), reducing AMSI/Defender friction.
+
 ### Added
 - One-line fresh-machine install: `install.ps1` auto-detects when run without local files (e.g. via `iwr .../install.ps1 -UseBasicParsing | iex`) and downloads `gowild.ps1` + `gowild.cmd` from GitHub automatically. gowild needs no other external runtime files (PowerShell built-ins + in-memory C# helpers); README now documents the one-line install.
 

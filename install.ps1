@@ -94,31 +94,37 @@ if (-not (Test-Path -LiteralPath $InstallDir)) {
     New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 }
 
-if ([string]::IsNullOrWhiteSpace($FromGitHub) -and ([string]::IsNullOrWhiteSpace($srcDir) -or -not (Test-Path -LiteralPath $srcScript) -or -not (Test-Path -LiteralPath $srcCmd))) {
+if ([string]::IsNullOrWhiteSpace($FromGitHub) -and ([string]::IsNullOrWhiteSpace($srcDir) -or -not (Test-Path -LiteralPath $srcScript))) {
     # Run without local files (e.g. via one-line download): fetch from GitHub automatically.
     $FromGitHub = 'https://raw.githubusercontent.com/zatahta/gowild/main'
+}
+
+# Install the main script under a non-command name (gowild-core.ps1) so PowerShell
+# always resolves "gowild" to gowild.cmd (which applies -ExecutionPolicy Bypass)
+# instead of trying to run gowild.ps1 directly and hitting execution-policy errors.
+$corePath = Join-Path $InstallDir 'gowild-core.ps1'
+foreach ($legacy in @('gowild.ps1', 'gowild.ps1.cmd')) {
+    $legacyPath = Join-Path $InstallDir $legacy
+    if (Test-Path -LiteralPath $legacyPath) {
+        try { Remove-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue } catch { }
+    }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($FromGitHub)) {
     $baseUrl = $FromGitHub.TrimEnd('/')
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
-    $downloadPath = Join-Path $InstallDir 'gowild.ps1'
     Write-Host "Downloading gowild.ps1 from $baseUrl ..."
-    Invoke-WebRequest -Uri ($baseUrl + '/gowild.ps1') -OutFile $downloadPath -UseBasicParsing
-    $shimText = "@echo off`r`nsetlocal`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0gowild.ps1`" %*`r`nexit /b %errorlevel%`r`n"
-    Set-Content -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Value $shimText -Encoding ASCII -NoNewline
+    Invoke-WebRequest -Uri ($baseUrl + '/gowild.ps1') -OutFile $corePath -UseBasicParsing
 }
 else {
-    foreach ($required in @($srcScript, $srcCmd)) {
-        if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path -LiteralPath $required)) {
-            throw "Missing required file: $required (or run with -FromGitHub <raw-base-url>)"
-        }
+    if ([string]::IsNullOrWhiteSpace($srcScript) -or -not (Test-Path -LiteralPath $srcScript)) {
+        throw "Missing required file: $srcScript (or run with -FromGitHub <raw-base-url>)"
     }
-    Copy-Item -LiteralPath $srcScript -Destination (Join-Path $InstallDir 'gowild.ps1') -Force
-    Copy-Item -LiteralPath $srcCmd -Destination (Join-Path $InstallDir 'gowild.cmd') -Force
+    Copy-Item -LiteralPath $srcScript -Destination $corePath -Force
 }
 
-# Both "gowild" and "gowild.ps1" resolve to the shim on PATH.
+$shimText = "@echo off`r`nsetlocal`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0gowild-core.ps1`" %*`r`nexit /b %errorlevel%`r`n"
+Set-Content -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Value $shimText -Encoding ASCII -NoNewline
 Copy-Item -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Destination (Join-Path $InstallDir 'gowild.ps1.cmd') -Force
 
 $current = Get-UserPath
@@ -138,11 +144,10 @@ else {
 
 Write-Host ''
 Write-Host "gowild installed to $InstallDir"
-Write-Host 'Open a NEW Command Prompt or PowerShell window and type either:'
+Write-Host 'Open a NEW Command Prompt or PowerShell window and type:'
 Write-Host '  gowild'
-Write-Host '  gowild.ps1'
 Write-Host ''
 Write-Host 'Examples:'
 Write-Host '  gowild -Deep -Redact -OutputDir C:\Reports'
-Write-Host '  gowild.ps1 -Sections Stage1,Stage2,Stage3 -NoPrompt'
+Write-Host '  gowild -Sections Stage1,Stage2,Stage3 -NoPrompt'
 Write-Host '  gowild -Elevate -SkipSpeedTest'
