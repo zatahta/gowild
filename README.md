@@ -89,6 +89,14 @@ Other useful checks: `gowild -Deep` (SMART/wear, RAM slots/speed, battery health
 
 ### Option A — install the `gowild` command (recommended)
 
+Fresh Windows machine with no repo downloaded — one-line install (downloads `gowild.ps1` + `gowild.cmd` from GitHub, adds `gowild` to PATH):
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12'; $s=(iwr 'https://raw.githubusercontent.com/zatahta/gowild/main/install.ps1' -UseBasicParsing).Content; iex $s"
+```
+
+Or clone first and install locally:
+
 ```powershell
 git clone https://github.com/zatahta/gowild.git
 cd gowild

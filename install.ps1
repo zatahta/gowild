@@ -94,6 +94,11 @@ if (-not (Test-Path -LiteralPath $InstallDir)) {
     New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 }
 
+if ([string]::IsNullOrWhiteSpace($FromGitHub) -and ([string]::IsNullOrWhiteSpace($srcDir) -or -not (Test-Path -LiteralPath $srcScript) -or -not (Test-Path -LiteralPath $srcCmd))) {
+    # Run without local files (e.g. via one-line download): fetch from GitHub automatically.
+    $FromGitHub = 'https://raw.githubusercontent.com/zatahta/gowild/main'
+}
+
 if (-not [string]::IsNullOrWhiteSpace($FromGitHub)) {
     $baseUrl = $FromGitHub.TrimEnd('/')
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }

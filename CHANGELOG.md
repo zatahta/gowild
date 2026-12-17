@@ -12,6 +12,9 @@ All notable changes to gowild are documented here.
 
 ## [Unreleased]
 
+### Added
+- One-line fresh-machine install: `install.ps1` auto-detects when run without local files (e.g. via `iwr .../install.ps1 -UseBasicParsing | iex`) and downloads `gowild.ps1` + `gowild.cmd` from GitHub automatically. gowild needs no other external runtime files (PowerShell built-ins + in-memory C# helpers); README now documents the one-line install.
+
 ### Changed
 - Storage benchmark size is now automatic by detected storage type: HDD 256 MiB (under 500 MB), eMMC 1024 MiB (1 GiB), UFS 3072 MiB (3 GiB), NVMe 5120 MiB (5 GiB). Other/unknown storage runs a 64 MiB write probe and scales file size by probe speed. `-StorageSize` remains an optional manual override.
 - Added drive detail reporting in Stage 2 Storage Drives and Storage Speed Test output: drive type, model, serial, NAND maker (when exposed), controller, vendor and firmware.
