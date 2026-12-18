@@ -16,20 +16,24 @@ jobs:
       - name: Parse check
         shell: powershell
         run: |
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\gowild.ps1", [ref]$null, [ref]$errors)
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Host ("{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
-            throw "Parse errors found"
+          foreach ($scriptPath in @("$PWD\gowild.ps1", "$PWD\install.ps1")) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Host ("{0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) }
+              throw "Parse errors found in $scriptPath"
+            }
           }
           Write-Host "Parse OK"
 
-      - name: Enforce ASCII-only script
+      - name: Enforce ASCII-only scripts
         shell: powershell
         run: |
-          $bytes = [System.IO.File]::ReadAllBytes("$PWD\gowild.ps1")
-          $bad = @($bytes | Where-Object { $_ -gt 127 -or ($_ -lt 32 -and $_ -ne 9 -and $_ -ne 10 -and $_ -ne 13) })
-          if ($bad.Count -gt 0) { throw "Non-ASCII or control bytes found: $($bad.Count)" }
+          foreach ($scriptPath in @("$PWD\gowild.ps1", "$PWD\install.ps1")) {
+            $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
+            $bad = @($bytes | Where-Object { $_ -gt 127 -or ($_ -lt 32 -and $_ -ne 9 -and $_ -ne 10 -and $_ -ne 13) })
+            if ($bad.Count -gt 0) { throw "Non-ASCII or control bytes found in $scriptPath : $($bad.Count)" }
+          }
           Write-Host "ASCII OK"
 
       - name: PSScriptAnalyzer
@@ -55,14 +59,37 @@ jobs:
 
       - name: Run audit (no speed test)
         shell: powershell
-        run: .\gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -OutputDir out
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -OutputDir out
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild exited with code $rc" }
+          $json = Get-ChildItem out -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if ($d.Metadata.Tool -ne 'gowild') { throw "unexpected tool in JSON" }
+          if ($d.Metadata.Redacted -ne $false) { throw "expected non-redacted report" }
+          Write-Host "smoke report OK: $($d.Summary.Verdict)"
+
+      - name: Run benchmark smoke test
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\gowild.ps1 -Benchmark -StorageSize 64 -StressSeconds 5 -NoPrompt -OutputDir out-bench
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild benchmark exited with code $rc" }
+          $json = Get-ChildItem out-bench -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing benchmark JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
+          Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
 
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gowild-reports-ps51
-          path: out/
+          path: |
+            out/
+            out-bench/
 
   smoke-pwsh7:
     name: Smoke audit (PowerShell 7)
@@ -72,11 +99,33 @@ jobs:
 
       - name: Run audit (no speed test)
         shell: pwsh
-        run: ./gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -Redact -OutputDir out
+        run: |
+          & pwsh -NoLogo -NoProfile -File ./gowild.ps1 -Deep -NoPrompt -SkipSpeedTest -Redact -OutputDir out
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild exited with code $rc" }
+          $json = Get-ChildItem out -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if ($d.Metadata.Redacted -ne $true) { throw "expected redacted report" }
+          Write-Host "smoke report OK: $($d.Summary.Verdict)"
+
+      - name: Run benchmark smoke test
+        shell: pwsh
+        run: |
+          & pwsh -NoLogo -NoProfile -File ./gowild.ps1 -Benchmark -StorageSize 64 -StressSeconds 5 -NoPrompt -OutputDir out-bench
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild benchmark exited with code $rc" }
+          $json = Get-ChildItem out-bench -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing benchmark JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
+          Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
 
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gowild-reports-pwsh7
-          path: out/
+          path: |
+            out/
+            out-bench/

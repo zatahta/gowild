@@ -4,9 +4,11 @@
     Built to check new, used and refurbished Windows machines before you buy, sell or deploy them.
 
 .DESCRIPTION
-    A standalone, read-only Windows health and hardware audit tool. No CPU, GPU or RAM
-    stress testing is performed. Everything except the explicitly requested drive
-    benchmark is passive inspection.
+    A standalone Windows health and hardware audit tool. Audit mode is passive
+    inspection; benchmark switches (-StorageTest, -RamTest, -StressTest, -Benchmark)
+    opt in to a temporary storage write test, RAM copy/pattern test and CPU stress
+    test (GPU stress is intentionally skipped). The drive benchmark in Stage 4 also
+    writes a temporary file that is deleted afterwards.
 
     Designed for inspecting new, used and refurbished Windows PCs and laptops: verifies
     battery wear, SSD/HDD health and endurance, event-log stability history, Windows
@@ -126,7 +128,6 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Stage1', 'Stage2', 'Stage3', 'Stage4', 'Extra', 'Summary')]
     [string[]]$Sections = @('All'),
 
     [string]$LogPath,
@@ -177,7 +178,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.2.0'
+$script:GowildVersion = '3.3.0'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
@@ -223,8 +224,24 @@ $script:CpuScoreFloor = 50000000
 $script:CpuScoreCap = 60000000000
 $script:Run = @{}
 $allSections = @('Stage1', 'Stage2', 'Stage3', 'Stage4', 'Extra', 'Summary')
-$selectedSections = [string[]]$Sections
-if ($selectedSections -contains 'All') { $selectedSections = $allSections }
+# PowerShell -File passes "Stage1,Stage2,Stage3" as one literal string instead of
+# an array (unlike -Command), so split comma-separated entries ourselves.
+$selectedSections = New-Object 'System.Collections.Generic.List[string]'
+foreach ($rawSection in @($Sections)) {
+    foreach ($part in ([string]$rawSection -split ',')) {
+        $p = $part.Trim()
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        if ($p -ne 'All' -and ($allSections -notcontains $p)) {
+            Write-Host ("[ERROR] Invalid -Sections value '{0}'. Valid values: All, {1}" -f $p, ($allSections -join ', ')) -ForegroundColor Red
+            if ($script:InMemory) { return } else { exit 1 }
+        }
+        if (-not $selectedSections.Contains($p)) { $selectedSections.Add($p) }
+    }
+}
+if ($selectedSections.Count -eq 0 -or $selectedSections.Contains('All')) {
+    $selectedSections = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($s in $allSections) { $selectedSections.Add($s) }
+}
 foreach ($s in $allSections) { $script:Run[$s] = ($selectedSections -contains $s) }
 if ($Deep -and -not $Quick) { $script:Run['Extra'] = $true }
 if ($Quick) { $script:Run['Extra'] = $false }
@@ -278,9 +295,10 @@ function Push-TimingMark {
 function Write-Line {
     param(
         [string]$Text = '',
-        [ConsoleColor]$Color = [ConsoleColor]::Gray
+        [ConsoleColor]$Color = [ConsoleColor]::Gray,
+        [switch]$SkipIp
     )
-    $Text = Protect-Text $Text
+    $Text = Protect-Text $Text -SkipIp:$SkipIp
     $script:LogLines.Add($Text)
     if ($script:UseColor) {
         Write-Host $Text -ForegroundColor $Color
@@ -298,7 +316,8 @@ function Write-KV {
         [ConsoleColor]$ValueColor = [ConsoleColor]::White
     )
     $valStr = if ($null -eq $Value) { 'N/A' } elseif ([string]::IsNullOrWhiteSpace([string]$Value)) { 'N/A' } else { [string]$Value }
-    $valStr = Protect-Text $valStr
+    $skipIp = [bool]($Key -match '(?i)version|firmware|revision|build|kernel|driver|model|bundle|hardware|serial|locale|culture')
+    $valStr = Protect-Text $valStr -SkipIp:$skipIp
     $label = ('  {0}' -f $Key).PadRight($KeyWidth)
     $script:LogLines.Add(('{0}: {1}' -f $label, $valStr))
     if ($script:UseColor) {
@@ -356,7 +375,8 @@ function Write-Table {
         foreach ($c in $Columns) {
             $raw = Get-Prop $r $c ''
             $s = ([string]$raw).Trim()
-            $s = Protect-Text $s
+            $skipCellIp = [bool]($c -match '(?i)version|firmware|revision|build|kernel|driver|model|bundle|hardware|serial')
+            $s = Protect-Text $s -SkipIp:$skipCellIp
             if ($s -eq 'N/A' -or $s -eq '-') { $s = '' }
             if ($s.Length -gt $MaxCell) { $s = $s.Substring(0, [Math]::Max(1, $MaxCell - 3)) + '...' }
             if ($s.Length -gt 0) { $hasValue = $true }
@@ -395,7 +415,7 @@ function Write-Table {
         foreach ($c in $Columns) {
             $out.Add(([string]$row[$c]).PadRight($widths[$c]))
         }
-        Write-Line ($prefix + ($out -join '  '))
+        Write-Line ($prefix + ($out -join '  ')) -SkipIp
     }
 }
 
@@ -492,31 +512,10 @@ function Protect-Value {
     if ($Value -like 'N/A*' -or $Value -like '*Not Exposed*' -or $Value -like '*Not Detected*') { return $Value }
 
     switch ($Kind) {
-        'Key' {
-            if ($Value.Length -le 5) { return '*****' }
-            return ('XXXXX-XXXXX-XXXXX-XXXXX-' + $Value.Substring($Value.Length - 5))
-        }
-        'MAC' {
-            $parts = $Value -split '[:-]'
-            if ($parts.Count -ge 6) { return ('{0}:{1}:{2}:**:**:**' -f $parts[0], $parts[1], $parts[2]) }
-            return '[REDACTED-MAC]'
-        }
-        'IP' {
-            if ($Value -match '^\d{1,3}(\.\d{1,3}){3}$') {
-                $octets = $Value.Split('.')
-                return ('{0}.{1}.*.*' -f $octets[0], $octets[1])
-            }
-            if ($Value -match '^[0-9a-fA-F:]+$' -and $Value.Contains(':')) {
-                $segs = @($Value.Split(':') | Where-Object { $_ -ne '' })
-                if ($segs.Count -ge 2) { return ('{0}:{1}:****' -f $segs[0], $segs[1]) }
-            }
-            return '[REDACTED-IP]'
-        }
-        default {
-            if ($Value.Length -le 4) { return '****' }
-            if ($Value.Length -le 8) { return ($Value.Substring(0, 2) + ('*' * ($Value.Length - 2))) }
-            return ($Value.Substring(0, 2) + ('*' * ($Value.Length - 6)) + $Value.Substring($Value.Length - 4))
-        }
+        'Key' { return '[REDACTED-KEY]' }
+        'MAC' { return '[REDACTED-MAC]' }
+        'IP' { return '[REDACTED-IP]' }
+        default { return '[REDACTED-SERIAL]' }
     }
 }
 
@@ -533,6 +532,8 @@ function Add-RedactTerm {
     if ([string]::IsNullOrWhiteSpace($Value)) { return }
     $v = $Value.Trim()
     if ($v.Length -lt 2) { return }
+    $generic = @('user', 'admin', 'administrator', 'root', 'guest', 'default', 'home', 'public', 'system', 'unknown', 'null', 'n/a', 'na', 'test', 'owner', 'device', 'host', 'local', 'localhost', 'pc', 'computer', 'windows')
+    if ($generic -contains $v.ToLowerInvariant()) { return }
     if ($script:RedactTermKeys.Contains($v)) { return }
     [void]$script:RedactTermKeys.Add($v)
     $script:RedactTerms.Add([PSCustomObject]@{ Term = $v; Placeholder = $Placeholder })
@@ -540,7 +541,7 @@ function Add-RedactTerm {
 }
 
 function Protect-Text {
-    param([string]$Text)
+    param([string]$Text, [switch]$SkipIp)
     if (-not $Redact.IsPresent -or [string]::IsNullOrEmpty($Text)) { return $Text }
     $out = $Text
     if ($null -eq $script:RedactSorted) {
@@ -552,31 +553,38 @@ function Protect-Text {
     }
     $out = [Regex]::Replace($out, 'https?://[^\s''"<>]+', '<URL>')
     $out = [Regex]::Replace($out, 'S-1-5-21(?:-\d+){2,}', '<SID>')
+    $out = [Regex]::Replace($out, '\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b', '<UUID>')
+    $out = [Regex]::Replace($out, '\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b', '<MAC>')
+    if (-not $SkipIp) {
+        $out = [Regex]::Replace($out, '(?<![0-9A-Za-z._-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9A-Za-z._-])', '<IP>')
+    }
     return $out
 }
 
 function Protect-ObjectDeep {
-    param($InputObject)
+    param($InputObject, [switch]$SkipIp)
     if ($null -eq $InputObject) { return $null }
-    if ($InputObject -is [string]) { return (Protect-Text $InputObject) }
+    if ($InputObject -is [string]) { return (Protect-Text $InputObject -SkipIp:$SkipIp) }
     if ($InputObject -is [System.ValueType]) { return $InputObject }
     if ($InputObject -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
         foreach ($k in @($InputObject.Keys)) {
-            $copy[$k] = Protect-ObjectDeep -InputObject $InputObject[$k]
+            $childSkipIp = [bool]($SkipIp -or ([string]$k -match '(?i)version|firmware|revision|build|kernel|driver|model|bundle|hardware|serial|locale|culture'))
+            $copy[$k] = Protect-ObjectDeep -InputObject $InputObject[$k] -SkipIp:$childSkipIp
         }
         return $copy
     }
     if ($InputObject -is [System.Collections.IEnumerable]) {
         $list = New-Object 'System.Collections.Generic.List[object]'
         foreach ($item in $InputObject) {
-            $list.Add((Protect-ObjectDeep -InputObject $item))
+            $list.Add((Protect-ObjectDeep -InputObject $item -SkipIp:$SkipIp))
         }
         return ,$list
     }
     $props = [ordered]@{}
     foreach ($p in $InputObject.PSObject.Properties) {
-        $props[$p.Name] = Protect-ObjectDeep -InputObject $p.Value
+        $childSkipIp = [bool]($SkipIp -or ($p.Name -match '(?i)version|firmware|revision|build|kernel|driver|model|bundle|hardware|serial|locale|culture'))
+        $props[$p.Name] = Protect-ObjectDeep -InputObject $p.Value -SkipIp:$childSkipIp
     }
     return [PSCustomObject]$props
 }
@@ -875,6 +883,7 @@ function Invoke-GowildOtherStorageProbe {
     $chunk = New-Object 'byte[]' (4 * 1024 * 1024)
     $written = [int64]0
     $total = [int64]64 * 1MB
+    $ok = $false
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         $fs = $null
@@ -898,12 +907,21 @@ function Invoke-GowildOtherStorageProbe {
             if ($fs) { try { $fs.Dispose() } catch { } }
         }
         $sw.Stop()
+        if ($written -eq $total) {
+            $len = 0
+            try { $len = [int64](Get-Item -LiteralPath $probeFile -ErrorAction Stop).Length } catch { $len = 0 }
+            if ($len -eq $total) { $ok = $true }
+        }
     }
     catch {
         $sw.Stop()
+        $ok = $false
     }
     finally {
         if (Test-Path -LiteralPath $probeFile) { try { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue } catch { } }
+    }
+    if (-not $ok) {
+        return [PSCustomObject]@{ MBs = 0; Seconds = 0.0 }
     }
     $sec = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
     $mbs = [Math]::Round((64.0 * 1048576.0 / 1000000.0) / $sec)
@@ -1055,7 +1073,7 @@ public static class GowildBenchNative {
         }
     }
 
-    private static double CpuPhase(double seconds, int threads, out long totalOps) {
+    private static double CpuPhase(double seconds, int threads, out long totalOps, out double elapsed) {
         long[] counts = new long[threads];
         Thread[] workers = new Thread[threads];
         for (int i = 0; i < threads; i++) {
@@ -1077,14 +1095,16 @@ public static class GowildBenchNative {
                 Interlocked.Add(ref _sink, (long)x);
             });
             workers[i].IsBackground = true;
-            workers[i].Start();
         }
+        Stopwatch totalSw = Stopwatch.StartNew();
+        for (int i = 0; i < threads; i++) workers[i].Start();
         for (int i = 0; i < threads; i++) workers[i].Join();
+        totalSw.Stop();
         long sum = 0;
         for (int i = 0; i < threads; i++) sum += counts[i];
         totalOps = sum;
-        if (seconds <= 0) seconds = 0.000001;
-        return (double)sum / seconds;
+        elapsed = Math.Max(totalSw.Elapsed.TotalSeconds, 0.000001);
+        return (double)sum / elapsed;
     }
 
     public static double[] CpuBench(int totalSeconds) {
@@ -1096,10 +1116,12 @@ public static class GowildBenchNative {
         if (half2 < 1) half2 = 1;
         long ops1 = 0;
         long ops2 = 0;
-        double rate1 = CpuPhase((double)half1, threads, out ops1);
-        double rate2 = CpuPhase((double)half2, threads, out ops2);
+        double elapsed1 = 0;
+        double elapsed2 = 0;
+        double rate1 = CpuPhase((double)half1, threads, out ops1, out elapsed1);
+        double rate2 = CpuPhase((double)half2, threads, out ops2, out elapsed2);
         double total = (double)(ops1 + ops2);
-        double actual = (double)(half1 + half2);
+        double actual = Math.Max(elapsed1 + elapsed2, 0.000001);
         double rateTotal = total / actual;
         double throttle = rate1 > 0 ? (rate2 / rate1 * 100.0) : 0.0;
         return new double[] { (double)threads, rateTotal, rate1, rate2, throttle, total };
@@ -1122,6 +1144,8 @@ public static class GowildBenchNative {
         for (int i = 0; i < n; i++) a[i] = (byte)((i * 13 + 17) & 255);
         Buffer.BlockCopy(a, 0, b, 0, n);
         int iters = 12;
+        // Warm up once so JIT compilation is not charged to the timed copy.
+        Buffer.BlockCopy(a, 0, b, 0, n);
         Stopwatch sw = Stopwatch.StartNew();
         for (int k = 0; k < iters; k++) {
             Buffer.BlockCopy(a, 0, b, 0, n);
@@ -1132,7 +1156,7 @@ public static class GowildBenchNative {
         int copyOk = 1;
         for (int i = 0; i < n; i++) if (a[i] != b[i]) { copyOk = 0; break; }
         double sec = Math.Max(sw.Elapsed.TotalSeconds, 0.000001);
-        double mbps = ((double)n * (double)iters / 1048576.0) / sec;
+        double mbps = ((double)n * (double)iters / 1000000.0) / sec;
         return new double[] { mbps, (double)errors, (double)copyOk };
     }
 }
@@ -1551,15 +1575,12 @@ if (-not $elevated) {
         }
     }
     else {
-        Write-Host '==========================================================================' -ForegroundColor Red
-        Write-Host '[ERROR] Administrator privileges are required for a complete audit.' -ForegroundColor Red
-        Write-Host '==========================================================================' -ForegroundColor Red
-        Write-Host 'Run from an elevated PowerShell or Command Prompt:' -ForegroundColor Yellow
-        Write-Host '  gowild' -ForegroundColor White
-        Write-Host '  powershell -ExecutionPolicy Bypass -File .\gowild.ps1' -ForegroundColor White
-        Write-Host '  (or run the one-liner inside an already-elevated PowerShell window)' -ForegroundColor Gray
-        Write-Host 'Or add -Elevate to trigger a UAC prompt automatically.' -ForegroundColor Gray
-        if ($script:InMemory) { return } else { exit 1 }
+        Write-Host '==========================================================================' -ForegroundColor Yellow
+        Write-Host '[WARN] Running without Administrator privileges.' -ForegroundColor Yellow
+        Write-Host '       Some telemetry (SMART, BitLocker, TPM, event logs) may be unavailable.' -ForegroundColor Yellow
+        Write-Host '       For a complete audit, rerun from an elevated PowerShell or add -Elevate.' -ForegroundColor Yellow
+        Write-Host '==========================================================================' -ForegroundColor Yellow
+        Write-Host 'Continuing in non-elevated mode...' -ForegroundColor DarkGray
     }
 }
 
@@ -1635,8 +1656,8 @@ $script:Data.Metadata = [ordered]@{
     GeneratedAt     = $startedAt.ToString('o')
     Redacted        = [bool]$Redact.IsPresent
     PSVersion       = $PSVersionTable.PSVersion.ToString()
-    Elevated        = $true
-    Sections        = [string[]]$selectedSections
+    Elevated        = [bool]$elevated
+    Sections        = [string[]]($selectedSections.ToArray())
     DurationSeconds = $null
 }
 $script:StageTimer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1834,17 +1855,20 @@ if (Test-SectionEnabled 'Stage1') {
         }
 
         $autopilotEnrolled = 'No'
+        $apTenantDomain = ''
         try {
             $ap = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Provisioning\Diagnostics\AutoPilot' -ErrorAction Stop
             $apTenant = Get-Prop $ap 'CloudAssignedTenantId' $null
             if ($apTenant) {
-                $autopilotEnrolled = 'Yes (Tenant: {0})' -f (Get-Prop $ap 'CloudAssignedTenantDomain' 'Unknown')
+                $apTenantDomain = [string](Get-Prop $ap 'CloudAssignedTenantDomain' 'Unknown')
+                $autopilotEnrolled = 'Yes (Tenant: {0})' -f $apTenantDomain
             }
         }
         catch { }
 
         if ($Redact.IsPresent) {
             if ($tenantName -and $tenantName -ne 'N/A') { Add-RedactTerm -Value $tenantName -Placeholder '<TENANT>' }
+            if ($apTenantDomain -and $apTenantDomain -ne 'Unknown') { Add-RedactTerm -Value $apTenantDomain -Placeholder '<TENANT>' }
             if ($cs -and (Get-Prop $cs 'PartOfDomain' $false)) {
                 $domVal = [string](Get-Prop $cs 'Domain' '')
                 if ($domVal) { Add-RedactTerm -Value $domVal -Placeholder '<DOMAIN>' }
@@ -2428,7 +2452,6 @@ if (Test-SectionEnabled 'Stage2') {
                 Write-KV 'Drive Serial' $ser
                 Write-KV 'NAND Maker' 'N/A (not exposed by Windows)'
                 Write-KV 'Drive Controller' $wdCtrl
-                Write-KV 'Serial Number' $ser
                 Write-KV 'Firmware Version' (Format-Text (Get-Prop $wd 'FirmwareRevision'))
                 Write-KV 'Total Capacity' (Format-ByteSize (Get-Prop $wd 'Size' 0))
                 Write-KV 'Health / Operational Status' ('{0} / {1}' -f (Get-Prop $wd 'Status' 'N/A'), 'not reported (Storage module unavailable)')
@@ -2532,7 +2555,6 @@ if (Test-SectionEnabled 'Stage2') {
             Write-KV 'Drive Serial' $pdSer
             Write-KV 'NAND Maker' 'N/A (not exposed by Windows)'
             Write-KV 'Drive Controller' $pdCtrl
-            Write-KV 'Serial Number' $pdSer
             Write-KV 'Firmware Version' (Format-Text (Get-Prop $pd 'FirmwareVersion'))
             Write-KV 'Total Capacity / Partition Style' ('{0} | {1}' -f (Format-ByteSize (Get-Prop $pd 'Size' $null)), $partStyle)
             Write-KV 'Health / Operational Status' ('{0} / {1}' -f $health, $opText) -ValueColor $healthColor
@@ -2735,7 +2757,9 @@ if (Test-SectionEnabled 'Stage2') {
         try {
             $btDevices = @(Get-PnpDevice -Class 'Bluetooth' -ErrorAction SilentlyContinue | Where-Object {
                     $fn = [string](Get-Prop $_ 'FriendlyName' '')
-                    $fn -and ($fn -notmatch 'Enumerator|Transport|Rfcomm|Protocol')
+                    $id = [string](Get-Prop $_ 'InstanceId' '')
+                    $isRadio = $id -match '^(USB|PCI|ACPI|SDIO|UART|USBSTOR)\\' -or $fn -match '(Bluetooth (Adapter|Radio|Module|USB|Host)|Wireless Bluetooth)'
+                    $fn -and $isRadio -and ($fn -notmatch 'Enumerator|Transport|Rfcomm|Protocol')
                 })
         }
         catch { }
@@ -4539,7 +4563,7 @@ finally {
     if ($Redact.IsPresent) {
         try {
             for ($li = 0; $li -lt $script:LogLines.Count; $li++) {
-                $script:LogLines[$li] = Protect-Text $script:LogLines[$li]
+                $script:LogLines[$li] = Protect-Text $script:LogLines[$li] -SkipIp
             }
             foreach ($fItem in $script:Findings) {
                 if ($fItem.Message) { $fItem.Message = Protect-Text ([string]$fItem.Message) }
@@ -4628,5 +4652,8 @@ finally {
 
 # Explicit exit status for file-based runs so stray native exit codes never leak out.
 if (-not $script:InMemory) {
-    if ($script:HadFatal) { exit 1 } else { exit 0 }
+    if ($script:HadFatal) { exit 1 }
+    $criticalCount = @($script:Findings | Where-Object { $_.Severity -eq 'CRITICAL' }).Count
+    if ($criticalCount -gt 0) { exit 3 }
+    exit 0
 }

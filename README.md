@@ -17,7 +17,7 @@ Whether you are buying a second-hand laptop, reselling a refurbished desktop, or
 - **Deep check (`-Deep`, part of `All`)** — installed software, startup entries, services, third-party/unsigned drivers, scheduled tasks, listening ports, SMB shares, printers, Hyper-V/WSL, security hardening, existing hardware details and live load.
 - **Shareable proof** — one command writes `.log`, `.json`, `.html` and `.csv`; add `-Redact` to mask serials, hostname, user names, keys and other identifiers before sending a report to a buyer, seller or client.
 
-> Not a stress test, and not a benchmark for bragging rights — a fast, repeatable, read-only "is this machine healthy and what is it really?" check.
+> Audit mode is a fast, repeatable, read-only "is this machine healthy and what is it really?" check. Stress/benchmark testing is opt-in via the benchmark switches; GPU stress is intentionally omitted.
 
 ```
 gowild                 # full audit, interactive drive test
@@ -35,7 +35,7 @@ gowild -Benchmark      # storage + RAM + CPU tests + overall device score
 
 ## Highlights
 
-- **Read-only by design.** No CPU/GPU/RAM stress tests. The only persistent writes are the temporary benchmark file (deleted in `finally`) and an optional battery-report XML in `%TEMP%` (also deleted).
+- **Passive audit by default; opt-in benchmarks.** Audit mode only reads system state. Benchmark switches (`-StorageTest`, `-RamTest`, `-StressTest`, `-Benchmark`) opt in to a temporary storage write test, RAM copy/pattern test and CPU stress test (GPU stress is intentionally skipped). The only writes are temporary benchmark/battery-report files (deleted in `finally`) and reports you request.
 - **Works on Windows PowerShell 5.1 and PowerShell 7+.** Pure ASCII, fixed-width tables (no truncated columns), UTF-8 logs without ANSI noise.
 - **Six sections:** Stage 1 (OS/security), Stage 2 (hardware), Stage 3 (admin diagnostics), Stage 4 (drive benchmark), Extra (deep detail), Summary (scorecard).
 - **Deep extras (`-Deep`):** installed software, startup programs, services, third-party/unsigned drivers, scheduled tasks, listening ports, DNS/routes/SMB shares, printers, Hyper-V/WSL, security hardening, ATA SMART attributes, live performance snapshot.
@@ -47,7 +47,7 @@ gowild -Benchmark      # storage + RAM + CPU tests + overall device score
   - Windows Update history via the WU COM API (not just `Get-HotFix`)
   - Non-English Windows friendly event-log handling
   - `-Elevate` relaunch via encoded command, keeping the elevated window open and preserving relative paths
-- **Safe sharing:** `-Redact` masks serial numbers, UUIDs, MAC addresses, IP addresses, product keys, hostname, user/domain names, profile paths, custom local account names, printer/share names, SIDs and URLs in console, log, JSON, HTML and CSV.
+- **Safe sharing:** `-Redact` fully masks serial numbers, product keys, MAC and IP addresses, and masks UUIDs/GUIDs, hostname, user/domain names, profile paths, custom local account names, Autopilot tenant domains, printer/share names, SIDs and URLs in console, log, JSON, HTML and CSV.
 
 ---
 
@@ -57,7 +57,7 @@ gowild -Benchmark      # storage + RAM + CPU tests + overall device score
 |---|---|
 | OS | Windows 10 / 11 / Server 2016+ (64-bit or 32-bit) |
 | PowerShell | Windows PowerShell 5.1 or PowerShell 7+ |
-| Privileges | Administrator (for full telemetry: SMART, BitLocker, TPM, event logs) |
+| Privileges | Administrator recommended for full telemetry (SMART, BitLocker, TPM, event logs). Without elevation gowild warns and continues with reduced telemetry; use `-Elevate` to relaunch via UAC. The installer itself needs no admin rights. |
 | Network | **Not required** — gowild never calls the internet |
 
 ---
@@ -109,7 +109,7 @@ Open a **new** terminal window and type:
 gowild
 ```
 
-`install.ps1` copies `gowild.ps1` + `gowild.cmd` to `%LOCALAPPDATA%\Programs\gowild` and adds that folder to your user `PATH`. No admin rights needed. To remove it later:
+`install.ps1` installs the core script as `gowild-core.ps1` plus the `gowild.cmd` shim (with `-ExecutionPolicy Bypass`) into `%LOCALAPPDATA%\Programs\gowild` and adds that folder to your user `PATH`. No admin rights are needed for installation; for full telemetry run `gowild -Elevate` or start from an elevated terminal. To remove it later:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
@@ -117,19 +117,19 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 ### Option B — run the script directly
 
-From an **elevated** PowerShell:
+From PowerShell (elevated recommended for full telemetry):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\gowild.ps1
 ```
 
-From an **elevated** Command Prompt:
+From Command Prompt:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\gowild.ps1 -Deep -Redact
 ```
 
-If you forget to elevate, gowild tells you and exits; add `-Elevate` to trigger a UAC prompt automatically (the elevated window stays open when the audit ends).
+If you forget to elevate, gowild prints a warning and continues with reduced telemetry; add `-Elevate` to trigger a UAC prompt automatically (the elevated window stays open when the audit ends). Benchmark switches can be run without elevation.
 
 ### Option C — zero install, run straight from the internet
 
@@ -154,7 +154,7 @@ To pass flags (for example `-Redact`, `-OutputDir`, `-NoPrompt`):
 & ([scriptblock]::Create((irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
 ```
 
-Start from an elevated shell: `-Elevate` needs a script file on disk. In-memory runs never close your PowerShell window on error.
+For full telemetry start from an elevated shell (`-Elevate` needs a script file on disk, so it cannot relaunch an in-memory one-liner). In-memory runs never close your PowerShell window on error.
 
 ---
 
@@ -186,7 +186,7 @@ Start from an elevated shell: `-Elevate` needs a script file on disk. In-memory 
 | `-TopEvents` | int | `5` | Events printed per category |
 | `-TopSoftware` | int | `40` | Installed programs listed in Extra |
 | `-UpdateAgeDays` | int | `60` | Warn when the newest update is older than this |
-| `-Redact` | switch | off | Mask serials, UUIDs, MACs, IPs, product keys |
+| `-Redact` | switch | off | Mask serials, UUIDs/GUIDs, MACs, IPs, product keys, host/user paths, tenant/domain, paired BT names |
 | `-Elevate` | switch | off | Relaunch via UAC when not elevated |
 | `-NoColor` | switch | off | Plain output (also honors `NO_COLOR`) |
 | `-ListSections` | switch | off | Print sections and exit |
@@ -232,83 +232,23 @@ produces `out\<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.log|.json|.html|.csv` (device name
 - gowild does not make network requests and does not upload anything.
 - It reads the registry, WMI/CIM, event logs, storage reliability counters, TPM and BitLocker state — all **read-only**.
 - **Without `-Redact` the report is plain-text full disclosure.** That includes the full OEM Windows product key (`OA3xOriginalProductKey`) when firmware exposes it, serial numbers, UUIDs, MAC addresses, local IPs, hostname, user and account names, and paths. Use `-Redact` before sharing a report with a client or posting it online.
-- **With `-Redact`:** serial numbers, UUIDs, MAC addresses, IP addresses, product keys, hostname, user/domain names, profile paths (`C:\Users\<name>`), custom local account names, printer/share names, SIDs and URLs are masked in console, log, JSON, HTML and CSV output. Installed-software titles, hardware models, service/task names, and free-text event-log messages are **not** guaranteed to be masked — review a report before making it public.
+- **With `-Redact`:** serial numbers, product keys, MAC and IP addresses are fully replaced (`[REDACTED-SERIAL]`, `[REDACTED-KEY]`, `[REDACTED-MAC]`, `[REDACTED-IP]`); UUIDs/GUIDs, hostname, user/domain names, profile paths (`C:\Users\<name>`), custom local account names, Autopilot tenant domains, printer/share names, SIDs and URLs are also masked in console, log, JSON, HTML and CSV output. Generic names such as `user`/`admin` are not treated as identifiers, and Bluetooth output lists radio adapters rather than paired device names. Installed-software titles, hardware models, service/task names, and free-text event-log messages are **not guaranteed** to be masked — review a report before making it public.
 - **Temporary files:** the drive benchmark writes a temporary file in the target folder (always removed in `finally`); the battery-health fallback writes a randomly named XML to `%TEMP%` (removed in `finally`); and `Add-Type` compiles the small direct-I/O helper in memory (the .NET compiler may use transient temp files that it cleans up itself).
 - `gowild.ps1` is plain ASCII (enforced in CI), and the repository ships with a parse/lint CI workflow.
 
 ---
 
-## Publishing to GitHub
+## Exit codes
 
-```bash
-git init
-git add .
-git commit -m "gowild v3.1.0"
-git branch -M main
-# create an empty repo named "gowild" on github.com, then:
-git remote add origin https://github.com/zatahta/gowild.git
-git push -u origin main
-```
+- `0` — audit completed without `CRITICAL` findings (warnings/info may still be present; see Summary). Benchmark modes also exit `0`.
+- `3` — at least one `CRITICAL` finding was detected in a file-based audit run.
+- `1` — fatal script/pre-flight error or invalid arguments (in-memory one-liners return instead of calling `exit`).
 
-Optional release tag:
+## Releases and development
 
-```bash
-git tag v3.0.9
-git push origin v3.0.9
-```
-
-Raw URL for the run-from-anywhere one-liner:
-
-```
-https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1
-```
-
-Pinned-to-tag URL (recommended for client machines):
-
-```
-https://raw.githubusercontent.com/zatahta/gowild/v3.0.9/gowild.ps1
-```
-
-If you edit the script, bump the version in `$script:GowildVersion` and update `CHANGELOG.md`.
-
-### Make `gowild.ps1` work on any Windows PC with internet
-
-After the repository is public, paste this **once** into an elevated PowerShell on any PC (replace `zatahta` with your GitHub username):
-
-```powershell
-$base = 'https://raw.githubusercontent.com/zatahta/gowild/main'
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$base/install.ps1").Content)) -FromGitHub $base
-```
-
-That downloads the latest `gowild.ps1` into `%LOCALAPPDATA%\Programs\gowild`, adds it to your user PATH, and creates `gowild.cmd` plus `gowild.ps1.cmd` so both `gowild` and `gowild.ps1` work in any new CMD or PowerShell window:
-
-```
-gowild
-gowild.ps1 -Deep -Redact
-```
-
-Alternatively, with no installation at all, run straight from the web in an elevated PowerShell:
-
-```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$s = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1').Content
-& ([scriptblock]::Create($s)) -Deep -NoPrompt
-```
-
-To let `gowild.ps1` itself pull the latest copy on every run, add this function to your PowerShell profile (`notepad $PROFILE`):
-
-```powershell
-function gowild.ps1 {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $url = 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1'
-    $src = (Invoke-WebRequest -UseBasicParsing $url).Content
-    & ([scriptblock]::Create($src)) @args
-}
-```
-
-Then `gowild.ps1 -Deep -Redact` fetches and runs the latest published script. (Functions take precedence over external files, and in-memory runs should start from an elevated shell because `-Elevate` needs a script on disk.)
-
-> Note: `raw.githubusercontent.com` is cached for a few minutes. Append a query string such as `?v=2` to bypass the CDN right after pushing an update.
+- Version is `$script:GowildVersion` in `gowild.ps1`; update `CHANGELOG.md` and push a tagged GitHub Release with `gowild.ps1`, `gowild.cmd` and `install.ps1` attached for pinned installs.
+- Raw URL for the latest main script: `https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1` (append `?v=2` to bypass short CDN caching right after a push).
+- `raw.githubusercontent.com` is cached for a few minutes; pinned release assets are recommended for client machines.
 
 ---
 

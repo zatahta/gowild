@@ -2,19 +2,19 @@
 
 All notable changes to gowild are documented here.
 
-## [3.2.0] - 2026-12-16
-
-### Added
-- Test-only benchmark modes: `-StorageTest` (2 GiB temp file, WriteThrough write + unbuffered read, default `-StorageSize 2G`), `-RamTest` (RAM stats, .NET copy-bandwidth benchmark, pattern/copy integrity check), `-StressTest` (default 30 s all-core CPU stress, early/late throughput stability, optional thermal-zone temp) and `-Benchmark` (all three tests).
-- Built-in C# benchmark helper compiled in memory via Add-Type (no package install needed); RAM/CPU work across Windows PowerShell 5.1 / 7+.
-- Shared score scale (Excellent/Very Good/Good/Average/Below Average/Bad), component scores and overall device score; reference anchors MacBook Air M2 = 57 (Good), Samsung Galaxy S20 5G (Android 16) = 42 (Average).
-- GPU stress intentionally skipped (marked Skipped in reports); README quick-start benchmark lines, options, score scale and hardware-condition suggestions.
-
-## [Unreleased]
+## [3.3.0] - 2026-12-18
 
 ### Fixed
-- Installed `gowild` command now works under Windows PowerShell's default `Restricted` execution policy: the installer places the script as `gowild-core.ps1` (so typing `gowild` resolves to `gowild.cmd`, which launches PowerShell with `-ExecutionPolicy Bypass` instead of selecting `gowild.ps1` directly). Old `gowild.ps1`/`gowild.ps1.cmd` are removed on reinstall.
+- Installed `gowild` command now works under Windows PowerShell's default `Restricted` execution policy: the installer places the script as `gowild-core.ps1` (so typing `gowild` resolves to `gowild.cmd`, which launches PowerShell with `-ExecutionPolicy Bypass` instead of selecting `gowild.ps1` directly). Old `gowild.ps1`/`gowild.ps1.cmd` are removed on reinstall; `gowild.ps1.cmd` is no longer recreated.
 - One-line installer avoids `iex` (downloads `install.ps1` to a temp file and runs it with `-ExecutionPolicy Bypass`), reducing AMSI/Defender friction.
+- `-Uninstall` now removes PATH entries that have a trailing backslash.
+- `-Sections Stage1,Stage2,Stage3` works with the installed `gowild` command and `-File` invocation (comma-separated strings are split and validated manually instead of failing `[ValidateSet]` under `-File` parsing).
+- Running without Administrator privileges no longer aborts the audit: gowild prints a warning and continues with reduced telemetry, so the documented `gowild` quick start and non-elevated benchmark modes work without UAC. Metadata records the actual elevation state.
+- `-Redact`: serials and product keys are fully masked (no first/last character fragments), IP addresses are fully replaced (no `/16` prefix retained), UUID/GUID, MAC and IPv4 fallbacks apply to free text, generic `user`/`admin` terms are skipped, Autopilot tenant domains are masked, and Bluetooth output lists radio adapters rather than paired personal device names.
+- Storage probe failures are detected (written byte count and file length verified) and report `0 MB/s` so the fallback size rule is used instead of selecting 5 GiB from a near-zero timer.
+- CPU stress helper computes throughput from actual elapsed wall time rather than nominal integer seconds; RAM bandwidth is reported in decimal MB/s with a JIT warm-up copy; `CPU_SCORE_CAP` aligned with macwild at 60 Gops/s.
+- Duplicate `Drive Serial` / `Serial Number` row removed from Stage 2 disk output.
+- Critical findings now produce exit code `3` in file-based runs (matching macwild/droidwild); fatal errors still exit `1`, clean/warning runs exit `0`.
 
 ### Added
 - One-line fresh-machine install: `install.ps1` auto-detects when run without local files (e.g. via `iwr .../install.ps1 -UseBasicParsing | iex`) and downloads `gowild.ps1` + `gowild.cmd` from GitHub automatically. gowild needs no other external runtime files (PowerShell built-ins + in-memory C# helpers); README now documents the one-line install.
@@ -23,6 +23,15 @@ All notable changes to gowild are documented here.
 - Storage benchmark size is now automatic by detected storage type: HDD 256 MiB (under 500 MB), eMMC 1024 MiB (1 GiB), UFS 3072 MiB (3 GiB), NVMe 5120 MiB (5 GiB). Other/unknown storage runs a 64 MiB write probe and scales file size by probe speed. `-StorageSize` remains an optional manual override.
 - Added drive detail reporting in Stage 2 Storage Drives and Storage Speed Test output: drive type, model, serial, NAND maker (when exposed), controller, vendor and firmware.
 - Auto-named reports from `-OutputDir` (or directory-valued path params) are now named `<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.<ext>` instead of `gowild_<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.<ext>`; the device name is still `REDACTED` when `-Redact` is used.
+- README/docs modernized: removed draft publishing notes, clarified non-admin behavior and opt-in benchmark modes, documented exit codes; CI validates `install.ps1` parse/ASCII, smoke report JSON and redaction flag, and runs a benchmark smoke test.
+
+## [3.2.0] - 2026-12-16
+
+### Added
+- Test-only benchmark modes: `-StorageTest` (2 GiB temp file, WriteThrough write + unbuffered read, default `-StorageSize 2G`), `-RamTest` (RAM stats, .NET copy-bandwidth benchmark, pattern/copy integrity check), `-StressTest` (default 30 s all-core CPU stress, early/late throughput stability, optional thermal-zone temp) and `-Benchmark` (all three tests).
+- Built-in C# benchmark helper compiled in memory via Add-Type (no package install needed); RAM/CPU work across Windows PowerShell 5.1 / 7+.
+- Shared score scale (Excellent/Very Good/Good/Average/Below Average/Bad), component scores and overall device score; reference anchors MacBook Air M2 = 57 (Good), Samsung Galaxy S20 5G (Android 16) = 42 (Average).
+- GPU stress intentionally skipped (marked Skipped in reports); README quick-start benchmark lines, options, score scale and hardware-condition suggestions.
 
 ## [3.1.0] - 2026-12-14
 

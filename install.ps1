@@ -3,9 +3,10 @@
     Installs the gowild command for the current Windows user.
 
 .DESCRIPTION
-    Copies gowild.ps1 and gowild.cmd into %LOCALAPPDATA%\Programs\gowild and adds that
-    folder to the per-user PATH so that the word "gowild" works from cmd.exe,
-    Windows PowerShell and PowerShell 7. No administrator rights are required.
+    Installs gowild-core.ps1 (the main script) and the gowild.cmd launcher shim into
+    %LOCALAPPDATA%\Programs\gowild and adds that folder to the per-user PATH so that
+    the word "gowild" works from cmd.exe, Windows PowerShell and PowerShell 7.
+    No administrator rights are required.
 
 .PARAMETER InstallDir
     Target folder. Defaults to %LOCALAPPDATA%\Programs\gowild.
@@ -80,7 +81,8 @@ $srcCmd = if ($srcDir) { Join-Path $srcDir 'gowild.cmd' } else { $null }
 
 if ($Uninstall) {
     $current = Get-UserPath
-    $parts = @($current -split ';' | Where-Object { $_ -and ($_ -ne $InstallDir) })
+    $normInstall = $InstallDir.TrimEnd('\')
+    $parts = @($current -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ine $normInstall) })
     Set-UserPath -Value ($parts -join ';')
     if (Test-Path -LiteralPath $InstallDir) {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
@@ -125,7 +127,6 @@ else {
 
 $shimText = "@echo off`r`nsetlocal`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0gowild-core.ps1`" %*`r`nexit /b %errorlevel%`r`n"
 Set-Content -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Value $shimText -Encoding ASCII -NoNewline
-Copy-Item -LiteralPath (Join-Path $InstallDir 'gowild.cmd') -Destination (Join-Path $InstallDir 'gowild.ps1.cmd') -Force
 
 $current = Get-UserPath
 $entries = @($current -split ';' | Where-Object { $_ })
