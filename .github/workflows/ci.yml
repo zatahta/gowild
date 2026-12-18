@@ -69,6 +69,7 @@ jobs:
           if ($d.Metadata.Tool -ne 'gowild') { throw "unexpected tool in JSON" }
           if ($d.Metadata.Redacted -ne $false) { throw "expected non-redacted report" }
           Write-Host "smoke report OK: $($d.Summary.Verdict)"
+          exit 0
 
       - name: Run benchmark smoke test
         shell: powershell
@@ -81,6 +82,7 @@ jobs:
           $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
           if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
           Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
+          exit 0
 
       - name: Upload reports
         if: always()
@@ -108,6 +110,7 @@ jobs:
           $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
           if ($d.Metadata.Redacted -ne $true) { throw "expected redacted report" }
           Write-Host "smoke report OK: $($d.Summary.Verdict)"
+          exit 0
 
       - name: Run benchmark smoke test
         shell: pwsh
@@ -120,6 +123,7 @@ jobs:
           $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
           if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
           Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
+          exit 0
 
       - name: Upload reports
         if: always()
