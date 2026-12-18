@@ -15,9 +15,10 @@
     Removes the install folder and the PATH entry.
 
 .PARAMETER FromGitHub
-    Optional raw base URL, for example
+    Optional HTTPS raw base URL, for example
     https://raw.githubusercontent.com/<user>/gowild/main
-    When set, gowild.ps1 is downloaded from that URL instead of copied locally.
+    When set, gowild.ps1 and SHA256SUMS are downloaded from that URL and the
+    script checksum is verified before installation.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -47,8 +48,10 @@ function Get-UserPath {
     return [string]$val
 }
 
-function Set-UserPath {
+function Update-UserPath {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$Value)
+    if (-not $PSCmdlet.ShouldProcess('HKCU:\Environment\Path', 'Update user PATH')) { return }
     if ([string]::IsNullOrWhiteSpace($Value)) {
         Remove-ItemProperty -Path 'HKCU:\Environment' -Name 'Path' -ErrorAction SilentlyContinue
     }
@@ -77,19 +80,44 @@ public static class GowildNativeMethods {
 $srcDir = $null
 try { $srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path } catch { $srcDir = $null }
 $srcScript = if ($srcDir) { Join-Path $srcDir 'gowild.ps1' } else { $null }
-$srcCmd = if ($srcDir) { Join-Path $srcDir 'gowild.cmd' } else { $null }
+
+$inMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 
 if ($Uninstall) {
     $current = Get-UserPath
     $normInstall = $InstallDir.TrimEnd('\')
     $parts = @($current -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ine $normInstall) })
-    Set-UserPath -Value ($parts -join ';')
+    Update-UserPath -Value ($parts -join ';')
     if (Test-Path -LiteralPath $InstallDir) {
-        Remove-Item -LiteralPath $InstallDir -Recurse -Force
-        Write-Host "Removed $InstallDir"
+        $resolvedInstall = (Resolve-Path -LiteralPath $InstallDir -ErrorAction Stop).Path
+        $homeNorm = [System.IO.Path]::GetFullPath($HOME).TrimEnd('\')
+        if ([string]::IsNullOrWhiteSpace($resolvedInstall) -or $resolvedInstall.TrimEnd('\').Length -le 3 -or $resolvedInstall.TrimEnd('\') -ieq $homeNorm) {
+            throw "Refusing to uninstall unsafe path: $resolvedInstall"
+        }
+        $markerCore = Join-Path $resolvedInstall 'gowild-core.ps1'
+        $markerCmd = Join-Path $resolvedInstall 'gowild.cmd'
+        if ((Test-Path -LiteralPath $markerCore) -or (Test-Path -LiteralPath $markerCmd)) {
+            foreach ($knownName in @('gowild-core.ps1', 'gowild.cmd', 'gowild.ps1.cmd', 'gowild.ps1')) {
+                $knownPath = Join-Path $resolvedInstall $knownName
+                if (Test-Path -LiteralPath $knownPath) {
+                    Remove-Item -LiteralPath $knownPath -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $remaining = @(Get-ChildItem -LiteralPath $resolvedInstall -Force -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -LiteralPath $resolvedInstall -Force -ErrorAction SilentlyContinue
+                Write-Host "Removed $resolvedInstall"
+            }
+            else {
+                Write-Host "Removed gowild files from $resolvedInstall (left $($remaining.Count) unexpected item(s) untouched)."
+            }
+        }
+        else {
+            Write-Host "Refusing to delete $InstallDir because it does not look like a gowild install directory."
+        }
     }
     Write-Host 'Uninstalled gowild. Open a new terminal for PATH changes to take effect.'
-    exit 0
+    if ($inMemory) { return } else { exit 0 }
 }
 
 if (-not (Test-Path -LiteralPath $InstallDir)) {
@@ -114,9 +142,30 @@ foreach ($legacy in @('gowild.ps1', 'gowild.ps1.cmd')) {
 
 if (-not [string]::IsNullOrWhiteSpace($FromGitHub)) {
     $baseUrl = $FromGitHub.TrimEnd('/')
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
-    Write-Host "Downloading gowild.ps1 from $baseUrl ..."
-    Invoke-WebRequest -Uri ($baseUrl + '/gowild.ps1') -OutFile $corePath -UseBasicParsing
+    $uri = $null
+    if (-not [Uri]::TryCreate($baseUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ine 'https') {
+        throw "-FromGitHub must be an https:// URL (plaintext http:// is not allowed): $FromGitHub"
+    }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $tmpDownload = Join-Path ([System.IO.Path]::GetTempPath()) ('gowild-core-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+    $manifestPath = Join-Path ([System.IO.Path]::GetTempPath()) ('gowild-sha256-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
+    try {
+        Write-Host "Downloading gowild.ps1 from $baseUrl ..."
+        Invoke-WebRequest -Uri ($baseUrl + '/gowild.ps1') -OutFile $tmpDownload -UseBasicParsing
+        Invoke-WebRequest -Uri ($baseUrl + '/SHA256SUMS') -OutFile $manifestPath -UseBasicParsing
+        $expected = $null
+        foreach ($line in (Get-Content -LiteralPath $manifestPath -ErrorAction Stop)) {
+            if ($line -match '^\s*([0-9A-Fa-f]{64})\s+\*?gowild\.ps1\s*$') { $expected = $Matches[1].ToLowerInvariant(); break }
+        }
+        if (-not $expected) { throw "SHA256SUMS did not contain an entry for gowild.ps1" }
+        $actual = (Get-FileHash -LiteralPath $tmpDownload -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) { throw "SHA-256 verification failed for gowild.ps1 (expected $expected, got $actual)" }
+        Move-Item -LiteralPath $tmpDownload -Destination $corePath -Force
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmpDownload) { try { Remove-Item -LiteralPath $tmpDownload -Force -ErrorAction SilentlyContinue } catch { } }
+        if (Test-Path -LiteralPath $manifestPath) { try { Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue } catch { } }
+    }
 }
 else {
     if ([string]::IsNullOrWhiteSpace($srcScript) -or -not (Test-Path -LiteralPath $srcScript)) {
@@ -136,7 +185,7 @@ foreach ($e in $entries) {
 }
 if (-not $already) {
     $entries += $InstallDir
-    Set-UserPath -Value ($entries -join ';')
+    Update-UserPath -Value ($entries -join ';')
     Write-Host "Added to user PATH: $InstallDir"
 }
 else {

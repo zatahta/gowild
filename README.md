@@ -81,7 +81,7 @@ Benchmark flags run only the requested tests (not the full audit); reports can s
 
 `-StorageTest` (and the storage test in `-Benchmark`) detects storage type for the target drive and picks temp-file size automatically: HDD 256 MiB (under 500 MB), eMMC 1024 MiB (1 GiB), UFS 3072 MiB (3 GiB), NVMe 5120 MiB (5 GiB). For any other/unknown type a 64 MiB write probe picks 256/1024/3072/5120 MiB by speed (< 80 / < 250 / < 700 / ≥ 700 MB/s). Temporary test and probe files are deleted after testing; `-StorageSize` remains an optional override.
 
-Drive detail reporting now lists **Drive Type, Drive Model, Drive Serial, NAND Maker (when exposed; usually `N/A` on Windows), Drive Controller, Vendor and Firmware** in both the Storage Drives inventory (Stage 2) and the Storage Speed Test output. Serial numbers still honor `-Redact`.
+Drive detail reporting now lists **Drive Type, Drive Model, Drive Serial, NAND Maker (`N/A` — not exposed by Windows), Drive Controller, Vendor and Firmware** in both the Storage Drives inventory (Stage 2) and the Storage Speed Test output. Serial numbers still honor `-Redact`.
 
 Other useful checks: `gowild -Deep` (SMART/wear, RAM slots/speed, battery health, event logs) and run benchmarks while charging to spot thermal throttling.
 
@@ -92,7 +92,7 @@ Other useful checks: `gowild -Deep` (SMART/wear, RAM slots/speed, battery health
 Fresh Windows machine with no repo downloaded — one-line install (downloads `gowild.ps1` + `gowild.cmd` from GitHub, adds `gowild` to PATH):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12'; $p=Join-Path $env:TEMP 'gowild-install.ps1'; iwr 'https://raw.githubusercontent.com/zatahta/gowild/main/install.ps1' -OutFile $p -UseBasicParsing; & powershell -ExecutionPolicy Bypass -File $p"
+powershell -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $p=Join-Path $env:TEMP 'gowild-install.ps1'; iwr 'https://raw.githubusercontent.com/zatahta/gowild/main/install.ps1' -OutFile $p -UseBasicParsing; & powershell -ExecutionPolicy Bypass -File $p"
 ```
 
 Or clone first and install locally:
@@ -109,7 +109,7 @@ Open a **new** terminal window and type:
 gowild
 ```
 
-`install.ps1` installs the core script as `gowild-core.ps1` plus the `gowild.cmd` shim (with `-ExecutionPolicy Bypass`) into `%LOCALAPPDATA%\Programs\gowild` and adds that folder to your user `PATH`. No admin rights are needed for installation; for full telemetry run `gowild -Elevate` or start from an elevated terminal. To remove it later:
+`install.ps1` installs the core script as `gowild-core.ps1` plus the `gowild.cmd` shim (with `-ExecutionPolicy Bypass`) into `%LOCALAPPDATA%\Programs\gowild` and adds that folder to your user `PATH`. Remote installs require HTTPS and verify the downloaded script against `SHA256SUMS` before installing. No admin rights are needed for installation; for full telemetry run `gowild -Elevate` or start from an elevated terminal. `-Uninstall` only removes known gowild files (unexpected files in the folder are left untouched). To remove it later:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
@@ -133,25 +133,23 @@ If you forget to elevate, gowild prints a warning and continues with reduced tel
 
 ### Option C — zero install, run straight from the internet
 
-Open an **elevated** PowerShell window on any Windows PC and paste the short version:
+Open an **elevated** PowerShell window on any Windows PC and run the script directly from GitHub over HTTPS (no short-link redirects):
 
 ```powershell
-iex(irm https://is.gd/gowildps)
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$s = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1').Content
+& ([scriptblock]::Create($s))
 ```
 
-`https://is.gd/gowildps` is a convenience redirect to `https://github.com/zatahta/gowild/raw/main/gowild.ps1`. The full direct URL works too:
-
-```powershell
-[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iex(irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1')
-```
+For script-block flags such as `-Redact -OutputDir C:\Reports` without `iex`, use the verified installer in Option A or download the script from a pinned release.
 
 That downloads the latest `gowild.ps1` into memory and runs the full audit (Stage1-4 + Extra + Summary). No files are installed, nothing is left on disk except the reports you ask for. It prompts for the drive-test target; press Enter for the default or `S` to skip.
 
 To pass flags (for example `-Redact`, `-OutputDir`, `-NoPrompt`):
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-& ([scriptblock]::Create((irm 'https://github.com/zatahta/gowild/raw/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1'))) -Redact -OutputDir C:\Reports
 ```
 
 For full telemetry start from an elevated shell (`-Elevate` needs a script file on disk, so it cannot relaunch an in-memory one-liner). In-memory runs never close your PowerShell window on error.
@@ -246,7 +244,7 @@ produces `out\<DEVICE_NAME>_<YYYYMMDD_HHMMSS>.log|.json|.html|.csv` (device name
 
 ## Releases and development
 
-- Version is `$script:GowildVersion` in `gowild.ps1`; update `CHANGELOG.md` and push a tagged GitHub Release with `gowild.ps1`, `gowild.cmd` and `install.ps1` attached for pinned installs.
+- Version is `$script:GowildVersion` in `gowild.ps1`; update `CHANGELOG.md` and push a tagged GitHub Release with `gowild.ps1`, `gowild.cmd`, `install.ps1` and `SHA256SUMS` attached for pinned/verified installs.
 - Raw URL for the latest main script: `https://raw.githubusercontent.com/zatahta/gowild/main/gowild.ps1` (append `?v=2` to bypass short CDN caching right after a push).
 - `raw.githubusercontent.com` is cached for a few minutes; pinned release assets are recommended for client machines.
 

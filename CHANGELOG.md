@@ -2,6 +2,26 @@
 
 All notable changes to gowild are documented here.
 
+## [3.3.1] - 2026-12-19
+
+### Fixed
+- Storage benchmark (`-StorageTest` / `-Benchmark`) now initializes the built-in native helper before reading, so unbuffered `FILE_FLAG_NO_BUFFERING` read mode is actually used instead of silently falling back to page-cached buffered reads.
+- `-Elevate` no longer treats `-TestDrive` as a path parameter (drive letters such as `D` stay drive letters instead of becoming `<cwd>\D`).
+- `ReadSequentialNoBuffering` in both helpers now throws on mid-file read errors instead of silently returning partial data.
+- Stage 4 sequential throughput uses decimal MB/s (1e6) consistently with the storage benchmark instead of binary MiB/s labelled MB/s.
+- `Write-EventSection` detects no-matching-event results via `FullyQualifiedErrorId` (`NoMatchingEventsFound*`) instead of the wrong HRESULT/English-only text.
+- Native command quoting now handles empty arguments, quotes and trailing backslashes correctly; ADB/process handles are disposed.
+- Storage probe free-space guard runs before the 64 MiB probe; probe failures return 0 MB/s so the fallback size rule is used.
+- GPU `AdapterRAM` 32-bit cap check uses the actual uint32 maximum; `net.exe` localgroup fallback uses the localized Administrators group name; `SetupType=0` falls back to `InstallationType`; software uninstall `SystemComponent` parsing is exception-safe.
+- `-PassThru` errors and all exported data are redacted under `-Redact`; dynamic redaction terms reject generic/report-reserved words, and CSV exports neutralize spreadsheet formula prefixes.
+- Clarified README/PARAMETER docs for benchmark switches and NAND Maker; corrected read-only/passive wording and installer README examples.
+
+### Security / installers
+- Remote installers require HTTPS (plaintext `http://` base URLs are rejected) and verify downloaded `gowild.ps1` against `SHA256SUMS`; TLS 1.2 is added via bitwise OR so newer TLS versions are not overwritten.
+- `install.ps1 -Uninstall` only removes known gowild files when install markers exist, refuses unsafe paths, leaves unexpected files untouched, and returns instead of calling `exit` when run in-memory.
+- README zero-install instructions use direct HTTPS GitHub URLs (removed the `is.gd` short-link redirect path).
+- CI now runs PSScriptAnalyzer on `install.ps1` too, validates benchmark logs for buffered fallback and missing scores, and runs a Stage 4 direct-I/O smoke test (`GowildDirectIO`) on both Windows PowerShell 5.1 and PowerShell 7.
+
 ## [3.3.0] - 2026-12-18
 
 ### Fixed

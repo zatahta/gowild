@@ -40,7 +40,10 @@ jobs:
         shell: powershell
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $results = @(Invoke-ScriptAnalyzer -Path .\gowild.ps1 -Settings .\.psscriptanalyzer.psd1)
+          $results = @()
+          foreach ($scriptPath in @('.\gowild.ps1', '.\install.ps1')) {
+            $results += @(Invoke-ScriptAnalyzer -Path $scriptPath -Settings .\.psscriptanalyzer.psd1)
+          }
           if ($results.Count -gt 0) {
             $results | ForEach-Object { Write-Host ("{0}:{1} [{2}] {3}" -f $_.Line, $_.Column, $_.RuleName, $_.Message) }
             throw "PSScriptAnalyzer reported $($results.Count) finding(s)"
@@ -81,7 +84,25 @@ jobs:
           if (-not $json) { throw "missing benchmark JSON report" }
           $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
           if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
+          if (-not $d.Benchmark.StorageScore) { throw "missing storage benchmark score" }
+          $log = Get-ChildItem out-bench -Filter *.log | Select-Object -First 1
+          if (-not $log) { throw "missing benchmark log" }
+          if ((Get-Content $log.FullName -Raw) -match 'buffered fallback') { throw "storage benchmark used buffered read fallback" }
           Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
+          exit 0
+
+      - name: Run Stage 4 direct-I/O smoke test
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\gowild.ps1 -Sections Stage4 -NoPrompt -TestPath (Join-Path $PWD 'stage4-target') -TestSizeMB 16 -IopsTest -OutputDir out-stage4
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild Stage4 exited with code $rc" }
+          $json = Get-ChildItem out-stage4 -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing Stage4 JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if ($null -eq $d.Stage4.ReadMBs) { throw "missing Stage4 read speed" }
+          if ([string]$d.Stage4.ReadMode -notmatch 'Unbuffered') { throw "Stage4 did not use unbuffered direct I/O: $($d.Stage4.ReadMode)" }
+          Write-Host "Stage4 direct-I/O OK: $($d.Stage4.ReadMBs) MB/s ($($d.Stage4.ReadMode))"
           exit 0
 
       - name: Upload reports
@@ -92,6 +113,7 @@ jobs:
           path: |
             out/
             out-bench/
+            out-stage4/
 
   smoke-pwsh7:
     name: Smoke audit (PowerShell 7)
@@ -122,7 +144,25 @@ jobs:
           if (-not $json) { throw "missing benchmark JSON report" }
           $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
           if (-not $d.Benchmark.OverallScore) { throw "missing benchmark overall score" }
+          if (-not $d.Benchmark.StorageScore) { throw "missing storage benchmark score" }
+          $log = Get-ChildItem out-bench -Filter *.log | Select-Object -First 1
+          if (-not $log) { throw "missing benchmark log" }
+          if ((Get-Content $log.FullName -Raw) -match 'buffered fallback') { throw "storage benchmark used buffered read fallback" }
           Write-Host "benchmark report OK: $($d.Benchmark.OverallScore)"
+          exit 0
+
+      - name: Run Stage 4 direct-I/O smoke test
+        shell: pwsh
+        run: |
+          & pwsh -NoLogo -NoProfile -File ./gowild.ps1 -Sections Stage4 -NoPrompt -TestPath (Join-Path $PWD 'stage4-target') -TestSizeMB 16 -IopsTest -OutputDir out-stage4
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $rc -ne 3) { throw "gowild Stage4 exited with code $rc" }
+          $json = Get-ChildItem out-stage4 -Filter *.json | Select-Object -First 1
+          if (-not $json) { throw "missing Stage4 JSON report" }
+          $d = Get-Content $json.FullName -Raw | ConvertFrom-Json
+          if ($null -eq $d.Stage4.ReadMBs) { throw "missing Stage4 read speed" }
+          if ([string]$d.Stage4.ReadMode -notmatch 'Unbuffered') { throw "Stage4 did not use unbuffered direct I/O: $($d.Stage4.ReadMode)" }
+          Write-Host "Stage4 direct-I/O OK: $($d.Stage4.ReadMBs) MB/s ($($d.Stage4.ReadMode))"
           exit 0
 
       - name: Upload reports
@@ -133,3 +173,4 @@ jobs:
           path: |
             out/
             out-bench/
+            out-stage4/

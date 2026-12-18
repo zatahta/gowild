@@ -105,6 +105,24 @@
 .PARAMETER PassThru
     Emit the collected audit object to the pipeline.
 
+.PARAMETER StorageTest
+    Run only the auto-sized temporary-file storage speed test (write + unbuffered read).
+
+.PARAMETER StorageSize
+    Optional storage test size override such as 2G, 2048M or 2048 (64-16384 MiB).
+
+.PARAMETER RamTest
+    Run only the RAM capacity, copy-bandwidth and pattern integrity test.
+
+.PARAMETER StressTest
+    Run only the all-core CPU stress test.
+
+.PARAMETER StressSeconds
+    CPU stress duration in seconds (5-600, default 30).
+
+.PARAMETER Benchmark
+    Run storage, RAM and CPU benchmark tests with a combined score.
+
 .EXAMPLE
     .\gowild.ps1
 
@@ -178,7 +196,7 @@ $ErrorActionPreference = 'Continue'
 # ==============================================================================
 # Global state
 # ==============================================================================
-$script:GowildVersion = '3.3.0'
+$script:GowildVersion = '3.3.1'
 $script:InMemory = [string]::IsNullOrWhiteSpace($PSCommandPath)
 $script:HadFatal = $false
 $script:LogLines = New-Object 'System.Collections.Generic.List[string]'
@@ -532,7 +550,7 @@ function Add-RedactTerm {
     if ([string]::IsNullOrWhiteSpace($Value)) { return }
     $v = $Value.Trim()
     if ($v.Length -lt 2) { return }
-    $generic = @('user', 'admin', 'administrator', 'root', 'guest', 'default', 'home', 'public', 'system', 'unknown', 'null', 'n/a', 'na', 'test', 'owner', 'device', 'host', 'local', 'localhost', 'pc', 'computer', 'windows')
+    $generic = @('user', 'admin', 'administrator', 'root', 'guest', 'default', 'home', 'public', 'system', 'unknown', 'null', 'n/a', 'na', 'test', 'owner', 'device', 'host', 'local', 'localhost', 'pc', 'computer', 'windows', 'warning', 'critical', 'info', 'ok', 'data', 'summary', 'verdict', 'finding', 'findings', 'metadata', 'error', 'errors', 'benchmark', 'storage', 'stage', 'stage1', 'stage2', 'stage3', 'stage4', 'extra', 'all', 'true', 'false', 'none', 'enabled', 'disabled', 'yes', 'no', 'pass', 'fail', 'passed', 'failed', 'health', 'status', 'detail', 'details', 'json', 'html', 'csv', 'log')
     if ($generic -contains $v.ToLowerInvariant()) { return }
     if ($script:RedactTermKeys.Contains($v)) { return }
     [void]$script:RedactTermKeys.Add($v)
@@ -625,6 +643,29 @@ function Add-DataError {
     Add-Finding -Severity 'INFO' -Category 'Collection' -Message ('{0}: {1}' -f $Section, $Message)
 }
 
+function Format-WindowsArgument {
+    param([string]$Arg)
+    if ($null -eq $Arg -or $Arg.Length -eq 0) { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $bs = 0
+    foreach ($ch in $Arg.ToCharArray()) {
+        if ($ch -eq '\') { $bs++; continue }
+        if ($ch -eq '"') {
+            if ($bs -gt 0) { [void]$sb.Append('\' * ($bs * 2)); $bs = 0 }
+            [void]$sb.Append('\"')
+        }
+        else {
+            if ($bs -gt 0) { [void]$sb.Append('\' * $bs); $bs = 0 }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($bs -gt 0) { [void]$sb.Append('\' * ($bs * 2)) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
 function Invoke-Native {
     param(
         [string]$FilePath,
@@ -638,13 +679,7 @@ function Invoke-Native {
         $psi.FileName = $FilePath
         $argParts = New-Object 'System.Collections.Generic.List[string]'
         foreach ($a in $Arguments) {
-            $argStr = [string]$a
-            if ($argStr -eq '' -or $argStr -match '[\s"]') {
-                $argParts.Add('"' + ($argStr -replace '"', '\"') + '"')
-            }
-            else {
-                $argParts.Add($argStr)
-            }
+            $argParts.Add((Format-WindowsArgument ([string]$a)))
         }
         $psi.Arguments = ($argParts -join ' ')
         $psi.UseShellExecute = $false
@@ -702,6 +737,9 @@ function Invoke-Native {
         $result.Error = $_.Exception.Message
         $result.Ok = $false
         if ($proc) { try { if (-not $proc.HasExited) { $proc.Kill() } } catch { } }
+    }
+    finally {
+        if ($proc) { try { $proc.Dispose() } catch { } }
     }
     return $result
 }
@@ -1059,7 +1097,7 @@ public static class GowildBenchNative {
                     totalRead += bytesRead;
                     ok = ReadFile(handle, alignedBuf, (uint)chunkSize, out bytesRead, IntPtr.Zero);
                 }
-                if (totalRead == 0 && !ok) {
+                if (!ok) {
                     int err = Marshal.GetLastWin32Error();
                     if (err != 0) throw new System.ComponentModel.Win32Exception(err);
                 }
@@ -1179,8 +1217,22 @@ function Invoke-GowildStorageTest {
         return
     }
     $drive = Get-GowildDriveDetailsForPath -Path $dir
-    $sizeRes = Resolve-GowildStorageTestSize -Type $drive.Type -Dir $dir -Override $StorageSize
-    $sizeMB = [int]$sizeRes.SizeMB
+    $freeBytes = 0
+    try {
+        $di = New-Object System.IO.DriveInfo($targetRoot)
+        if ($di.IsReady) { $freeBytes = [double]$di.AvailableFreeSpace }
+    }
+    catch { $freeBytes = 0 }
+    $knownTypes = @('hdd', 'emmc', 'ufs', 'nvme')
+    $driveTypeNorm = if ($drive.Type) { ([string]$drive.Type).ToLowerInvariant() } else { 'other' }
+    $overrideProvided = (-not [string]::IsNullOrWhiteSpace($StorageSize)) -and ($StorageSize.Trim() -ine 'auto')
+    $willProbe = ((-not ($knownTypes -contains $driveTypeNorm)) -and (-not $overrideProvided))
+    $probeGuardBytes = [double]128 * 1MB
+    $skipProbe = ($willProbe -and $freeBytes -lt $probeGuardBytes)
+    $sizeRes = $null
+    if (-not $skipProbe) {
+        $sizeRes = Resolve-GowildStorageTestSize -Type $drive.Type -Dir $dir -Override $StorageSize
+    }
     Write-KV 'Storage Type' (Get-GowildStorageTypeLabel $drive.Type)
     Write-KV 'Drive Model' $drive.Model
     Write-KV 'Drive Serial' (Protect-Value -Value $drive.Serial -Kind 'Serial')
@@ -1188,16 +1240,17 @@ function Invoke-GowildStorageTest {
     Write-KV 'Drive Controller' $drive.Controller
     if ($drive.Vendor -and $drive.Vendor -ne 'N/A') { Write-KV 'Drive Vendor' $drive.Vendor }
     if ($drive.Firmware -and $drive.Firmware -ne 'N/A') { Write-KV 'Drive Firmware' $drive.Firmware }
+    Write-KV 'Target Folder' $dir
+    if ($skipProbe) {
+        Write-KV 'Status' ('Skipped: not enough free space for the 64 MiB size probe (need at least 128 MiB, have {0:N0} MiB)' -f [Math]::Floor($freeBytes / 1MB))
+        $script:BenchStorageScore = ''
+        $script:BenchStorageMetric = ''
+        return
+    }
+    $sizeMB = [int]$sizeRes.SizeMB
     Write-KV 'Test Size' ('{0} MiB ({1:N1} GiB)' -f $sizeMB, ($sizeMB / 1024.0))
     Write-KV 'Size Rule' $sizeRes.Rule
     if ($sizeRes.Probe) { Write-KV 'Size Probe' $sizeRes.Probe }
-    Write-KV 'Target Folder' $dir
-    $freeBytes = 0
-    try {
-        $di = New-Object System.IO.DriveInfo($targetRoot)
-        if ($di.IsReady) { $freeBytes = [double]$di.AvailableFreeSpace }
-    }
-    catch { $freeBytes = 0 }
     $needBytes = [double]($sizeMB + 512) * 1MB
     if ($freeBytes -lt $needBytes) {
         Write-KV 'Status' ('Skipped: not enough free space (need {0} MiB, have {1:N0} MiB)' -f ($sizeMB + 512), [Math]::Floor($freeBytes / 1MB))
@@ -1246,8 +1299,9 @@ function Invoke-GowildStorageTest {
         $readMode = ''
         $swRead = [System.Diagnostics.Stopwatch]::StartNew()
         $directOk = $false
+        $nativeReady = Initialize-GowildBenchNative
         try {
-            if ('GowildBenchNative' -as [type]) {
+            if ($nativeReady -and ('GowildBenchNative' -as [type])) {
                 $readBytes = [int64][GowildBenchNative]::ReadSequentialNoBuffering($tempFile, $chunkBytes)
                 if ($readBytes -gt 0) { $directOk = $true; $readMode = 'unbuffered FILE_FLAG_NO_BUFFERING' }
             }
@@ -1535,7 +1589,7 @@ if (-not $elevated) {
             if ([string]::IsNullOrWhiteSpace($exePath)) { $exePath = 'powershell.exe' }
             $workDir = (Get-Location).Path
 
-            $pathParams = @('LogPath', 'JsonPath', 'ExportJson', 'HtmlPath', 'CsvPath', 'OutputDir', 'TestDrive', 'TestPath')
+            $pathParams = @('LogPath', 'JsonPath', 'ExportJson', 'HtmlPath', 'CsvPath', 'OutputDir', 'TestPath')
             $parts = New-Object 'System.Collections.Generic.List[string]'
             $parts.Add(('Set-Location -LiteralPath ''{0}'';' -f ($workDir -replace "'", "''")))
             $parts.Add(('& ''{0}''' -f ($PSCommandPath -replace "'", "''")))
@@ -2125,9 +2179,9 @@ if (Test-SectionEnabled 'Stage1') {
         $installType = 'N/A'
         try {
             $setupType = Get-Prop $ntVer 'SetupType' $null
-            $setupMap = @{ 0 = 'Clean install'; 1 = 'Upgrade'; 2 = 'Client'; 3 = 'Server'; 4 = 'Server Core' }
+            $setupMap = @{ 1 = 'Upgrade'; 2 = 'Client'; 3 = 'Server'; 4 = 'Server Core' }
             if ($null -ne $setupType -and $setupMap.ContainsKey([int]$setupType)) { $installType = $setupMap[[int]$setupType] }
-            elseif ($null -ne $setupType) { $installType = 'Type {0}' -f $setupType }
+            elseif ($null -ne $setupType -and [int]$setupType -ne 0) { $installType = 'Type {0}' -f $setupType }
             if ($installType -eq 'N/A') {
                 $instTypeVal = Get-Prop $ntVer 'InstallationType' $null
                 if ($instTypeVal) { $installType = Format-Text $instTypeVal }
@@ -2653,7 +2707,7 @@ if (Test-SectionEnabled 'Stage2') {
                 $adapterRam = Get-Prop $g 'AdapterRAM' $null
                 if ($adapterRam) {
                     try { $vramBytes = [uint64]$adapterRam } catch { $vramBytes = $null }
-                    if ($null -ne $vramBytes -and $vramBytes -ge 4GB) { $vramSource = 'WMI AdapterRAM (32-bit capped)' }
+                    if ($null -ne $vramBytes -and $vramBytes -ge 4294967295) { $vramSource = 'WMI AdapterRAM (32-bit capped)' }
                     else { $vramSource = 'WMI AdapterRAM' }
                 }
             }
@@ -2960,10 +3014,10 @@ function Write-EventSection {
             foreach ($e in $found) { $events.Add($e) }
         }
         catch {
-            $hr = 0
-            try { $hr = [int]$_.Exception.HResult } catch { $hr = 0 }
+            $fqid = ''
+            try { $fqid = [string]$_.FullyQualifiedErrorId } catch { $fqid = '' }
             $msg = [string]$_.Exception.Message
-            $noEvents = ($hr -eq -2147023596) -or ($msg -match 'No events were found') -or ($msg -match 'No events found')
+            $noEvents = ($fqid -like 'NoMatchingEventsFound*') -or ($msg -match 'No events were found') -or ($msg -match 'No events found')
             if (-not $noEvents) {
                 $providerMissing = $false
                 try { $null = Get-WinEvent -ListProvider -Name $prov -ErrorAction Stop } catch { $providerMissing = $true }
@@ -3431,7 +3485,8 @@ if (Test-SectionEnabled 'Stage3') {
             catch { $memberQueryOk = $false }
             if (-not $memberQueryOk -or $adminMembers.Count -eq 0) {
                 # Fallback when Get-LocalGroupMember fails (for example an orphaned SID in the group)
-                $ng = Invoke-Native -FilePath 'net.exe' -Arguments @('localgroup', 'administrators') -TimeoutSeconds 10
+                $adminGroupName = [string](Get-Prop $adminGroup 'Name' 'Administrators')
+                $ng = Invoke-Native -FilePath 'net.exe' -Arguments @('localgroup', $adminGroupName) -TimeoutSeconds 10
                 if ($ng.Ok -and $ng.Output.Count -gt 0) {
                     $afterDash = $false
                     $nameLines = New-Object 'System.Collections.Generic.List[string]'
@@ -3622,7 +3677,7 @@ function ConvertTo-GowildHtml {
 
     [void]$sb.AppendLine('<h2>Full Report</h2>')
     [void]$sb.AppendLine(('<pre>{0}</pre>' -f (& $enc (($Lines -join "`n")))))
-    [void]$sb.AppendLine(('<footer>Generated by gowild v{0} &middot; read-only audit &middot; no secrets are transmitted.</footer>' -f (& $enc (Get-Prop $meta 'ScriptVersion' ''))))
+    [void]$sb.AppendLine(('<footer>Generated by gowild v{0} &middot; passive audit (opt-in benchmark temp files deleted) &middot; no secrets are transmitted.</footer>' -f (& $enc (Get-Prop $meta 'ScriptVersion' ''))))
     [void]$sb.AppendLine('</main></body></html>')
     return $sb.ToString()
 }
@@ -3767,7 +3822,7 @@ if (Test-SectionEnabled 'Stage4') {
                     }
                     if ($swWrite.IsRunning) { $swWrite.Stop() }
                     $writeSec = [Math]::Max($swWrite.Elapsed.TotalSeconds, 0.0001)
-                    $writeMBs = ($totalBytes / 1MB) / $writeSec
+                    $writeMBs = ($totalBytes / 1000000.0) / $writeSec
 
                     # --- READ PASS ---
                     $readMode = 'Buffered fallback (page cache may apply)'
@@ -3841,7 +3896,7 @@ public static class GowildDirectIO {
                     totalRead += bytesRead;
                     ok = ReadFile(handle, alignedBuf, (uint)chunkSize, out bytesRead, IntPtr.Zero);
                 }
-                if (totalRead == 0 && !ok) {
+                if (!ok) {
                     int err = Marshal.GetLastWin32Error();
                     if (err != 0) throw new System.ComponentModel.Win32Exception(err);
                 }
@@ -3954,7 +4009,7 @@ public static class GowildDirectIO {
                     $readMBs = $null
                     if ($actualReadBytes -gt 0) {
                         $readSec = [Math]::Max($swRead.Elapsed.TotalSeconds, 0.0001)
-                        $readMBs = ($actualReadBytes / 1MB) / $readSec
+                        $readMBs = ($actualReadBytes / 1000000.0) / $readSec
                     }
                     else {
                         $readMode = 'Failed (read pass returned 0 bytes)'
@@ -4067,7 +4122,8 @@ if (Test-SectionEnabled 'Extra') {
             foreach ($e in $entries) {
                 $dn = [string](Get-Prop $e 'DisplayName' '')
                 if ([string]::IsNullOrWhiteSpace($dn)) { continue }
-                if ([int](Get-Prop $e 'SystemComponent' 0) -eq 1) { continue }
+                $scVal = 0
+                if ([int]::TryParse([string](Get-Prop $e 'SystemComponent' 0), [ref]$scVal) -and $scVal -eq 1) { continue }
                 if (Get-Prop $e 'ParentKeyName' $null) { continue }
                 $ver = [string](Get-Prop $e 'DisplayVersion' '')
                 $key = ($dn + '|' + $ver).ToLowerInvariant()
@@ -4568,6 +4624,9 @@ finally {
             foreach ($fItem in $script:Findings) {
                 if ($fItem.Message) { $fItem.Message = Protect-Text ([string]$fItem.Message) }
             }
+            for ($ei = 0; $ei -lt $script:Errors.Count; $ei++) {
+                $script:Errors[$ei] = Protect-Text ([string]$script:Errors[$ei]) -SkipIp
+            }
             $script:Data = Protect-ObjectDeep -InputObject $script:Data
         }
         catch { }
@@ -4621,6 +4680,12 @@ finally {
             }
             $flatRows = New-Object 'System.Collections.Generic.List[object]'
             Add-FlatRow -Node $script:Data -Path '' -List $flatRows
+            foreach ($fr in $flatRows) {
+                $pv = [string]$fr.Path
+                $vv = [string]$fr.Value
+                if ($pv -match '^[=+\-@\t\r]') { $fr.Path = "'" + $pv }
+                if ($vv -match '^[=+\-@\t\r]') { $fr.Value = "'" + $vv }
+            }
             $csvLines = @($flatRows | ConvertTo-Csv -NoTypeInformation)
             [System.IO.File]::WriteAllLines($csvFile, $csvLines, $utf8NoBom)
             $exportMessages.Add(('CSV exported to:  {0}' -f $csvFile))
